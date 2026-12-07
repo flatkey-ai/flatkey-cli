@@ -442,6 +442,41 @@ test("browser login prints approval URL and saves returned API key", async () =>
   assert.equal(typeof saved.auth.deviceId, "string");
 });
 
+test("browser login survives a missing browser opener", async () => {
+  const configDir = await mkdtemp(join(tmpdir(), "flatkey-config-"));
+  const emptyPath = await mkdtemp(join(tmpdir(), "flatkey-empty-path-"));
+  const originalPath = process.env.PATH;
+  process.env.PATH = emptyPath;
+  try {
+    const result = await runCommand({
+      group: "login",
+      action: undefined,
+      options: { console_url: "https://console.test" },
+    }, {
+      configDir,
+      platform: "linux",
+      stdout: { write() {} },
+      sleep: async () => {},
+      fetch: async (url) => {
+        if (url === "https://console.test/api/cli/device_authorizations") {
+          return jsonResponse({
+            device_code: "device-code",
+            verification_uri_complete: "https://console.test/cli/authorize?user_code=ABCD-EFGH",
+            expires_in: 600,
+            interval: 5,
+          });
+        }
+        return jsonResponse({ status: "approved", api_key: "sk-login", token_id: 9, user_id: 7 });
+      },
+    });
+    // spawn() reports a missing xdg-open as an async 'error' event; unhandled, it kills the process.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.match(result, /Flatkey CLI authorized/);
+  } finally {
+    process.env.PATH = originalPath;
+  }
+});
+
 test("browser login stops when approved authorization has no API key", async () => {
   const configDir = await mkdtemp(join(tmpdir(), "flatkey-config-"));
   let pollCount = 0;

@@ -438,6 +438,8 @@ async function openBrowser(url, deps = {}) {
   const args = platform === "win32" ? ["/c", "start", "", url] : [url];
   try {
     const child = spawn(command, args, { stdio: "ignore", detached: true });
+    // A missing opener (no xdg-open on a headless box) is reported as an async 'error' event.
+    child.on("error", () => {});
     child.unref();
   } catch {
     // Printed URL is enough when open is unavailable.
