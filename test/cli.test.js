@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -524,6 +524,7 @@ test("origin env vars switch router and console APIs", async () => {
     group: "video",
     action: "generate",
     options: {
+      model: "seedance-2.0",
       prompt: "clip",
       dry_run: true,
       json: true,
@@ -535,20 +536,31 @@ test("origin env vars switch router and console APIs", async () => {
     },
   });
   assert.equal(video.request.url, "https://staging-router.test/v1/videos");
+});
 
-  const fetchCalls = [];
-  await runCommand({
-    group: "credits",
-    action: undefined,
-    options: { api_key: "key" },
-  }, {
-    env: { CONSOLE_ORIGIN: "https://staging-console.test" },
-    fetch: async (url) => {
-      fetchCalls.push(url);
-      return jsonResponse({});
-    },
-  });
-  assert.equal(fetchCalls[0], "https://staging-console.test/v1/credits");
+test("credits, status and models use the router, or the console when only that is overridden", async (t) => {
+  const configDir = await mkdtemp(join(tmpdir(), "flatkey-origins-"));
+  t.after(() => rm(configDir, { recursive: true, force: true }));
+  const ROUTER_ORIGIN = "https://staging-router.test";
+  const CONSOLE_ORIGIN = "https://staging-console.test";
+  for (const [env, origin] of [
+    [{}, "https://router.flatkey.ai"],
+    [{ ROUTER_ORIGIN, CONSOLE_ORIGIN }, ROUTER_ORIGIN],
+    [{ CONSOLE_ORIGIN }, CONSOLE_ORIGIN],
+  ]) {
+    for (const [group, path] of [["credits", "/v1/credits"], ["status", "/v1/status"], ["models", "/v1/available_models"]]) {
+      const calls = [];
+      await runCommand({ group, options: { api_key: "key" } }, {
+        configDir,
+        env,
+        fetch: async (url) => {
+          calls.push(url);
+          return jsonResponse({ data: [] });
+        },
+      });
+      assert.deepEqual(calls, [`${origin}${path}`]);
+    }
+  }
 });
 
 test("status includes effective saved account", async () => {

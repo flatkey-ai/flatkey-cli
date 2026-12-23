@@ -41,3 +41,9 @@ test("normalizes OpenAI model list response from /v1/models", () => {
     { id: "nano-banana-pro-preview", type: "image", source: "remote", cliSupported: true },
   ]);
 });
+
+test("lists a video-to-music model as audio although its name says video", () => {
+  assert.deepEqual(normalizeModels({
+    data: [{ id: "sonilo-video-to-music", object: "model", supported_endpoint_types: ["video-to-music"] }],
+  }), [{ id: "sonilo-video-to-music", type: "audio", source: "remote" }]);
+});

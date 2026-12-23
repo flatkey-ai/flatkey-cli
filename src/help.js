@@ -15,9 +15,9 @@ JSON mode:
 
 Commands:
 - flatkey image generate --prompt "<prompt>" --json [--model <model>] [--file <path>] [--image-url <url>] [--output image.png]
-- flatkey image generate --prompt "<prompt>" --json --model gpt-image-2.6 --output-format gif [--frame-count 9] [--frame-duration-ms 200] [--quality high] [--complexity low] [--output loop.gif]
-- flatkey video generate --prompt "<prompt>" --json [--model seedance2] [--file <path>] [--image-url <url>] [--video-url <url>] [--ratio 16:9] [--resolution 720p] [--no-wait] [--output video.mp4]
-- flatkey video copy --source input.mp4 --json [--model seedance2] [--frame-ratio 80] [--depth-resolution 480p] [--output video.mp4]
+- flatkey image generate --prompt "<prompt>" --json --model gpt-image-2.6-flare --output-format gif [--frame-count 9] [--frame-duration-ms 200] [--quality high] [--complexity low] [--output loop.gif]
+- flatkey video generate --prompt "<prompt>" --json [--model seedance-2.0] [--file <path>] [--image-url <url>] [--video-url <url>] [--ratio 16:9] [--resolution 720p] [--no-wait] [--output video.mp4]
+- flatkey video copy --source input.mp4 --json [--model seedance-2.0] [--frame-ratio 80] [--depth-resolution 480p] [--output video.mp4]
 - flatkey video status <task-id> --json
 - flatkey video download <task-id> --output video.mp4 --json
 - flatkey audio generate --prompt "<text>" --json [--voice-id <voice_id>] [--model eleven_multilingual_v2] [--output speech.mp3]
@@ -35,8 +35,8 @@ Commands:
 
 Environment:
 - FLATKEY_API_KEY: Flatkey API key.
-- ROUTER_ORIGIN: Override generation router origin, e.g. staging router.
-- CONSOLE_ORIGIN: Override console API origin, e.g. staging console.
+- ROUTER_ORIGIN: Override the API router origin (generation, models, credits, status), e.g. staging router.
+- CONSOLE_ORIGIN: Override the console origin (login, uploads, public rates), e.g. staging console.
 - Default router: https://router.flatkey.ai
 - FLATKEY_VIDEO_WAIT_TIMEOUT_MS controls how long generate waits for a video (default 600000).
 
@@ -86,8 +86,8 @@ Global options:
   --base-url <url>               Override Flatkey router URL
 
 Environment:
-  ROUTER_ORIGIN                  Override generation router origin
-  CONSOLE_ORIGIN                 Override console API origin
+  ROUTER_ORIGIN                  Override API router origin
+  CONSOLE_ORIGIN                 Override console origin (login, uploads, public rates)
   --console-url <url>            Override Flatkey console URL for login
 
 Video options:

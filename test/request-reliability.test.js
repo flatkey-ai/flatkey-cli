@@ -89,7 +89,7 @@ test("omitting the model selects a routable model available to the account befor
   ]), {
     fetch: async (url) => {
       paths.push(url);
-      if (url === "https://console.test/v1/available_models") {
+      if (url === "https://router.test/v1/available_models") {
         return Response.json({ data: [{ id: "unknown-image", type: "image" }, { id: "gpt-image-2", type: "image" }] });
       }
       assert.equal(url, "https://router.test/v1/images/generations");
@@ -105,9 +105,50 @@ test("an offline preview selects an example compatible with the requested format
   const preview = await runCommand(parseArgv([
     "image", "generate", "--prompt", "fixture", "--output-format", "gif", "--dry-run", "--api-key", "private-fixture",
   ]), { fetch: async () => assert.fail("an offline preview issued a request") });
-  assert.equal(preview.previewModel, "gpt-image-2.6");
+  assert.equal(preview.previewModel, "gpt-image-2.6-flare");
   assert.equal(preview.request.body.output_format, "gif");
   assert.ok(!JSON.stringify(preview).includes("private-fixture"));
+});
+
+test("an offline preview names the model that a live request takes from the account list", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "flatkey-preview-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  // Like the live list: sorted by id, capital letters first, with endpoint types instead of a type.
+  const list = [
+    ["MiniMax-H3", "video"], ["gemini-3-pro-image", "gemini"], ["gpt-image-2", "image-generation"],
+    ["gpt-image-2.6-flare", "image-generation"], ["gpt-image-2.6-sunburst", "image-generation"],
+    ["grok-imagine-video", "openai-video"], ["happywan", "openai-video"], ["kling-4.0", "openai-video"],
+    ["seedance-2.0", "openai-video"], ["seedance-2.5", "openai-video"], ["seedream-5-0-pro", "image-generation"],
+  ].map(([id, endpoint]) => ({ id, object: "model", supported_endpoint_types: [endpoint] }));
+  const frame = "https://cdn.test/frame.png";
+  for (const [args, expected] of [
+    [["image"], "gpt-image-2"],
+    [["image", "--output-format", "gif"], "gpt-image-2.6-flare"],
+    [["video"], "MiniMax-H3"],
+    [["video", "--resolution", "720p"], "grok-imagine-video"],
+    [["video", "--resolution", "720p", "--first-frame-url", frame], "seedance-2.0"],
+    [["video", "--resolution", "720p", "--image-url", frame, "--image-url", frame], "happywan"],
+  ]) {
+    const [group, ...rest] = args;
+    const command = (...extra) => parseArgv([group, "generate", "--prompt", "fixture", "--api-key", "fixture", ...rest, ...extra]);
+    const preview = await runCommand(command("--dry-run"), {
+      fetch: async () => assert.fail("an offline preview issued a request"),
+    });
+    assert.equal(preview.previewModel, expected, args.join(" "));
+
+    let submitted;
+    await runCommand(command("--out", outDir, ...(group === "video" ? ["--no-wait"] : [])), {
+      fetch: async (url, init = {}) => {
+        if (url === "https://router.flatkey.ai/v1/available_models") {
+          return Response.json({ data: list });
+        }
+        if (url === frame) return new Response("", { headers: { "content-type": "image/png" } });
+        submitted = JSON.parse(init.body).model;
+        return Response.json(group === "image" ? { data: [{ url: "https://cdn.test/out.gif" }] } : { id: "task_1", status: "queued" });
+      },
+    });
+    assert.equal(submitted, expected, args.join(" "));
+  }
 });
 
 test("an empty eligible catalog fails before media upload or generation", async () => {
@@ -135,6 +176,22 @@ test("video copy selects a model that can represent the depth video before start
     },
   }), { code: "no_available_model" });
   assert.deepEqual(paths, ["/v1/available_models"]);
+});
+
+test("models --pricing asks the router for the list and the console for the public rates", async () => {
+  for (const [origins, router, website] of [
+    [[], "https://router.flatkey.ai", "https://console.flatkey.ai"],
+    [["--base-url", "https://router.test", "--console-url", "https://console.test"], "https://router.test", "https://console.test"],
+  ]) {
+    const paths = [];
+    await runCommand(parseArgv(["models", "--pricing", "--api-key", "fixture", ...origins]), {
+      fetch: async (url) => {
+        paths.push(url);
+        return Response.json({ data: [] });
+      },
+    });
+    assert.deepEqual(paths, [`${router}/v1/available_models`, `${website}/api/website/pricing?group=plg`]);
+  }
 });
 
 test("models --pricing joins public PLG rates to the authenticated catalog by exact ID", async () => {

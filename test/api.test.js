@@ -46,13 +46,14 @@ test("builds nano image request using gemini-style route", async () => {
   await generateImage({
     apiKey: "key",
     baseUrl: "https://router.test",
+    model: "gemini-3-pro-image",
     prompt: "poster",
     fetch,
   });
 
   assert.equal(
     calls[0].url,
-    "https://router.test/v1beta/models/nano-banana-pro-preview:generateContent?key=key",
+    "https://router.test/v1beta/models/gemini-3-pro-image:generateContent?key=key",
   );
   assert.equal(calls[0].init.method, "POST");
   assert.equal(calls[0].init.headers.Authorization, "Bearer key");
@@ -401,10 +402,11 @@ test("video request keeps aspect alias for ratio", () => {
   assert.deepEqual(planVideoRequest({
     apiKey: "key",
     baseUrl: "https://router.test",
+    model: "seedance-2.0",
     prompt: "walkthrough",
     aspect: "9:16",
   }).body, {
-    model: "seedance-2.0-pro",
+    model: "seedance-2.0",
     prompt: "walkthrough",
     content: [{ type: "text", text: "walkthrough" }],
     aspect: "9:16",
@@ -751,14 +753,14 @@ test("builds credits, status, and models requests", async () => {
   assert.equal(calls[2].init.headers["x-flatkey-client"], "cli");
 });
 
-test("credits and status default to console origin", async () => {
+test("credits and status default to the router", async () => {
   const { fetch, calls } = fetchRecorder({});
 
   await getCredits({ apiKey: "key", fetch });
   await getStatus({ apiKey: "key", fetch });
 
-  assert.equal(calls[0].url, "https://console.flatkey.ai/v1/credits");
-  assert.equal(calls[1].url, "https://console.flatkey.ai/v1/status");
+  assert.equal(calls[0].url, "https://router.flatkey.ai/v1/credits");
+  assert.equal(calls[1].url, "https://router.flatkey.ai/v1/status");
   assert.equal(calls[0].init.headers.Authorization, "Bearer key");
 });
 
@@ -802,7 +804,7 @@ test("plans available model list request from new-api relay route", async () => 
 
   await getModels({ apiKey: "env-key", fetch });
 
-  assert.equal(calls[0].url, "https://console.flatkey.ai/v1/available_models");
+  assert.equal(calls[0].url, "https://router.flatkey.ai/v1/available_models");
   assert.equal(calls[0].init.method, "GET");
   assert.equal(calls[0].init.headers.Authorization, "Bearer env-key");
 });
