@@ -216,6 +216,7 @@ test("dry-run returns planned request without calling network", async () => {
   const result = await runCli([
     "video",
     "generate",
+    "--model", "seedance-2.0",
     "--prompt", "clip",
     "--ratio", "21:9",
     "--resolution", "1080p",

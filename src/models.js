@@ -8,9 +8,11 @@ export function imageModelFamily(model) {
   return undefined;
 }
 
+// Tried in this order when a request names no model. An offline --dry-run has no
+// account list to choose from, so every id here must exist on the router.
 export const PREFERRED_MEDIA_MODELS = {
-  image: ["nano-banana-pro-preview", "gpt-image-2", "gpt-image-2.6", "seedream-5-0-pro", "grok-imagine-image-2.0", "grok-imagine-image"],
-  video: ["seedance-2.0-pro", "seedance2", "seedance-2-5-pro", "MiniMax-H3"],
+  image: ["gpt-image-2", "seedream-5-0-pro", "grok-imagine-image-2.0", "gpt-image-2.6-flare"],
+  video: ["MiniMax-H3", "grok-imagine-video", "happywan", "seedance-2.0"],
 };
 
 export function normalizeModels(response, type) {
@@ -47,6 +49,7 @@ function inferType(model) {
   if (model.capabilities?.includes("audio")) return "audio";
   if (model.capabilities?.includes("image")) return "image";
   if (model.capabilities?.includes("text")) return "text";
+  if (model.supported_endpoint_types?.includes("video-to-music")) return "audio";
   if (model.supported_endpoint_types?.includes("image-generation") || imageModelFamily(model.id)) return "image";
   if (model.supported_endpoint_types?.includes("video") || model.supported_endpoint_types?.includes("openai-video")) return "video";
   if (/seedance|veo|sora|video|minimax-h3/i.test(model.id)) return "video";

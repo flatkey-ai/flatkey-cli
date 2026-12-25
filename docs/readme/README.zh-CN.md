@@ -103,7 +103,7 @@ Gemini 拦截请求或未返回图片时，CLI 以非零状态退出。使用 `-
 ```bash
 flatkey video generate \
   --prompt "8 second cinematic product reveal, glossy black background" \
-  --model seedance2 \
+  --model seedance-2.0 \
   -o launch.mp4
 ```
 
@@ -200,9 +200,10 @@ flatkey help --ai
 
 ## 路由
 
-- 生成路由：`https://router.flatkey.ai`
-- 模型列表：`https://console.flatkey.ai/v1/available_models`
+- API 路由（生成、模型、额度、状态）：`https://router.flatkey.ai`
+- 模型列表：`https://router.flatkey.ai/v1/available_models`
 - 音色列表：`https://router.flatkey.ai/v1/voices`
+- 控制台（登录、临时上传、公开单价）：`https://console.flatkey.ai`
 
 ## 链接
 

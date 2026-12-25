@@ -585,9 +585,8 @@ async function handleGenerate(command, deps) {
         env: deps.env ?? process.env,
         configDir: deps.configDir,
       });
-  const { routerOrigin, consoleOrigin } = await resolveOrigins({
+  const { routerOrigin } = await resolveOrigins({
     baseUrl: command.options.base_url,
-    consoleUrl: command.options.console_url,
     env: deps.env ?? process.env,
     configDir: deps.configDir,
   });
@@ -616,7 +615,7 @@ async function handleGenerate(command, deps) {
       ...options,
       __media_inputs: [{ kind: "video", role: "reference_video", url: "<generated>/depth.mp4" }],
     } : options;
-    options.model = await resolveMediaModel(command.group, planOptions, consoleOrigin, plan);
+    options.model = await resolveMediaModel(command.group, planOptions, plan);
   }
   let videoCopy;
   if (isVideoCopy) {
@@ -778,15 +777,16 @@ async function handleGenerate(command, deps) {
   }
 }
 
-async function resolveMediaModel(kind, options, consoleOrigin, plan) {
+async function resolveMediaModel(kind, options, plan) {
   if (options.model !== undefined) {
     if (typeof options.model !== "string" || !options.model.trim()) throw new Error("Missing value for --model.");
     plan(options);
     return options.model;
   }
+  // options.baseUrl is the router that will run the request, so its own list decides.
   const catalog = options.dry_run
     ? { data: PREFERRED_MEDIA_MODELS[kind].map((id) => ({ id, type: kind })) }
-    : await getModels({ ...options, baseUrl: consoleOrigin ?? DEFAULT_CONSOLE_URL });
+    : await getModels(options);
   let lastReason;
   for (const model of mediaModelCandidates(catalog, kind, options)) {
     try {
@@ -1393,14 +1393,15 @@ async function handleUtility(command, deps) {
     env: deps.env ?? process.env,
     configDir: deps.configDir,
   });
-  const { consoleOrigin } = await resolveOrigins({
+  const { routerOrigin, consoleOrigin } = await resolveOrigins({
     baseUrl: command.options.base_url,
     env: deps.env ?? process.env,
     configDir: deps.configDir,
   });
   const options = {
     apiKey,
-    baseUrl: consoleOrigin,
+    // A console override without a router override still answers these calls.
+    baseUrl: routerOrigin ?? consoleOrigin,
     fetch: deps.fetch,
     verbose: command.options.verbose,
     verboseLog: verboseLogger(deps.stderr, command.options.verbose),
@@ -1481,7 +1482,7 @@ async function handleModels(command, deps) {
     env: deps.env ?? process.env,
     configDir: deps.configDir,
   });
-  const { consoleOrigin } = await resolveOrigins({
+  const { routerOrigin, consoleOrigin } = await resolveOrigins({
     baseUrl: command.options.base_url,
     consoleUrl: command.options.console_url,
     env: deps.env ?? process.env,
@@ -1489,15 +1490,16 @@ async function handleModels(command, deps) {
   });
   const options = {
     apiKey,
-    baseUrl: consoleOrigin,
     fetch: deps.fetch,
     sleep: deps.sleep,
     verbose: command.options.verbose,
     verboseLog: verboseLogger(deps.stderr, command.options.verbose),
   };
-  const models = normalizeModels(await getModels(options), command.options.type);
+  // A console override without a router override still answers the model list.
+  const list = await getModels({ ...options, baseUrl: routerOrigin ?? consoleOrigin });
+  const models = normalizeModels(list, command.options.type);
   if (!command.options.pricing) return { models };
-  const prices = (await getPublicModelPricing(options)).display_pricing ?? {};
+  const prices = (await getPublicModelPricing({ ...options, baseUrl: consoleOrigin })).display_pricing ?? {};
   return {
     pricingGroup: "plg",
     models: models.map((model) => ({

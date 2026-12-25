@@ -3,7 +3,6 @@ import { withCliRequestHeaders } from "./requestHeaders.js";
 import { imageModelFamily, PREFERRED_MEDIA_MODELS } from "./models.js";
 
 export const DEFAULT_BASE_URL = "https://router.flatkey.ai";
-export const DEFAULT_MODELS_BASE_URL = "https://console.flatkey.ai";
 export const DEFAULT_CONSOLE_URL = "https://console.flatkey.ai";
 export const IMAGE_OUTPUT_FORMATS = ["png", "jpeg", "webp", "gif"];
 const jsonResponseMetadata = new WeakMap();
@@ -374,24 +373,15 @@ export function planTextRequest(options) {
 }
 
 export function getCredits(options) {
-  return requestJson({
-    ...options,
-    baseUrl: options.baseUrl ?? DEFAULT_CONSOLE_URL,
-  }, "/v1/credits");
+  return requestJson(options, "/v1/credits");
 }
 
 export function getStatus(options) {
-  return requestJson({
-    ...options,
-    baseUrl: options.baseUrl ?? DEFAULT_CONSOLE_URL,
-  }, "/v1/status");
+  return requestJson(options, "/v1/status");
 }
 
 export function getModels(options) {
-  return requestJson({
-    ...options,
-    baseUrl: options.baseUrl ?? DEFAULT_MODELS_BASE_URL,
-  }, "/v1/available_models");
+  return requestJson(options, "/v1/available_models");
 }
 
 export function getPublicModelPricing(options) {

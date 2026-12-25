@@ -138,12 +138,12 @@ Pass a local reference with `--file` or a remote reference with `--image-url`. W
 
 If Gemini blocks the request or returns no image, the CLI exits with a nonzero status. With `--json`, stderr includes `error.code` (`image_generation_blocked` or `image_no_output`).
 
-Animated GIFs (gpt-image-2.6):
+Animated GIFs (GPT Image 2.6):
 
 ```bash
 flatkey image generate \
   --prompt "a paper crane folding itself, soft studio light" \
-  --model gpt-image-2.6 \
+  --model gpt-image-2.6-flare \
   --output-format gif \
   --frame-count 9 \
   --frame-duration-ms 200 \
@@ -165,7 +165,7 @@ flatkey image upload --file ./reference.png
 ```bash
 flatkey video generate \
   --prompt "8 second cinematic product reveal, glossy black background" \
-  --model seedance2 \
+  --model seedance-2.0 \
   --ratio 16:9 \
   --resolution 720p \
   -o launch.mp4
@@ -199,7 +199,7 @@ Local reference images are uploaded through Flatkey temporary media first:
 
 ```bash
 flatkey video generate \
-  --model Seedance2.0-pro \
+  --model seedance-2.0 \
   --prompt "a sleepy kitten, soft window light" \
   --image ./reference.png \
   -o kitten.mp4
@@ -209,7 +209,7 @@ Seedance 2.5 accepts reference images and videos as ordered content inputs:
 
 ```bash
 flatkey video generate \
-  --model seedance-2-5-pro \
+  --model seedance-2.5 \
   --prompt "保持人物、服装和镜头运动一致" \
   --image-url https://example.com/character.png \
   --video-url https://example.com/motion.mp4 \
@@ -225,7 +225,7 @@ Use `--first-frame` and `--last-frame` for boundary frames. With a Seedance 2.5 
 
 ```bash
 flatkey video generate \
-  --model Seedance2.0-pro \
+  --model seedance-2.0 \
   --prompt "slow camera push-in" \
   --first-frame ./first.png \
   --last-frame ./last.png \
@@ -307,12 +307,14 @@ Image entries include `cliSupported` in JSON. `models --pricing` adds public PLG
 
 | Type | Models |
 | --- | --- |
-| Image | GPT Image (`gpt-image-2`), Gemini (`nano-banana-pro-preview`), Seedream (`seedream-5-0-pro`, `seedream-5-0`, `seedream-4-5`), Grok image |
-| Video | Seedance (`seedance2`), MiniMax H3, Veo (`veo-3`, `veo-3-fast`) |
+| Image | GPT Image (`gpt-image-2`, `gpt-image-2.6-flare`), Gemini (`gemini-3-pro-image`, `gemini-3.1-flash-image`), Seedream (`seedream-5-0-pro`, `seedream-5-0`, `seedream-4-5`), Grok (`grok-imagine-image-2.0`) |
+| Video | Seedance (`seedance-2.0`, `seedance-2.0-mini`, `seedance-2.5`), MiniMax H3 (`MiniMax-H3`) |
 | Audio | `eleven_multilingual_v2`, ElevenLabs voices, sound effects, music |
 | Text | `gpt-5.5`, Claude, Gemini, GLM, Grok models |
 
-`models` reads from the Flatkey console model registry. Generation calls use the Flatkey router.
+These are examples. `flatkey models` prints the models your key can call.
+
+`models`, `credits`, `status` and generation calls all use the Flatkey router. Login, temporary uploads and the public rates of `models --pricing` use the Flatkey console.
 
 ## Agent Protocol
 
@@ -337,16 +339,17 @@ Use `--dry-run` for an offline preview. Local references appear as `<upload: pat
 ```bash
 flatkey video generate \
   --prompt "fashion campaign hero shot" \
-  --model seedance2 \
+  --model seedance-2.0 \
   --dry-run \
   --json
 ```
 
 ## Routing
 
-- Generation router: `https://router.flatkey.ai`
-- Model registry: `https://console.flatkey.ai/v1/available_models`
+- API router (generation, models, credits, status): `https://router.flatkey.ai`
+- Model registry: `https://router.flatkey.ai/v1/available_models`
 - Voice registry: `https://router.flatkey.ai/v1/voices`
+- Console (login, temporary uploads, public rates): `https://console.flatkey.ai`
 
 Override router only when developing or testing:
 

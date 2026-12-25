@@ -103,7 +103,7 @@ Gemini がリクエストをブロックした場合や画像を返さなかっ�
 ```bash
 flatkey video generate \
   --prompt "8 second cinematic product reveal, glossy black background" \
-  --model seedance2 \
+  --model seedance-2.0 \
   -o launch.mp4
 ```
 
@@ -200,9 +200,10 @@ Rules:
 
 ## Routing
 
-- Generation router: `https://router.flatkey.ai`
-- Model registry: `https://console.flatkey.ai/v1/available_models`
+- API router (generation, models, credits, status): `https://router.flatkey.ai`
+- Model registry: `https://router.flatkey.ai/v1/available_models`
 - Voice registry: `https://router.flatkey.ai/v1/voices`
+- Console (login, temporary uploads, public rates): `https://console.flatkey.ai`
 
 ## Links
 
