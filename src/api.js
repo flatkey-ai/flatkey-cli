@@ -51,6 +51,9 @@ export function planImageRequest(options) {
       code: "unsupported_image_model",
     });
   }
+  if (options.watermark !== undefined && family !== "seedream") {
+    throw new Error(`--watermark is only supported by Seedream models, not ${model}.`);
+  }
   const mediaInputs = orderedMediaInputs(options);
   assertReferenceLimits(mediaInputs, "image", model);
   if (mediaInputs.some((entry) => entry.kind === "video")) {
@@ -103,7 +106,7 @@ export function planImageRequest(options) {
 
   if (options.quality !== undefined) throw new Error(`--quality is unsupported for ${model}.`);
   assertSingleImageCount(options.n, model);
-  const path = `/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(options.apiKey)}`;
+  const path = `/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   return planRequest(options, path, {
     method: "POST",
     headers: {
@@ -140,6 +143,8 @@ function planSeedreamImage(options, model, mediaInputs) {
     image: mediaInputs.length ? mediaInputs.map((entry) => entry.url) : undefined,
     output_format: validateOptionalValue(format, ["png", "jpeg"], "output format"),
     response_format: imageResponseFormat(options),
+    // Seedream prints an "AI-generated" mark in the corner unless this is false.
+    watermark: parseOptionalBoolean(options.watermark) ?? false,
   }));
 }
 
@@ -272,10 +277,10 @@ export function planVideoRequest(options) {
   const basePayload = cleanObject({
     model,
     prompt: options.prompt,
-    duration: options.duration === undefined && isMiniMaxModel(model)
+    // Clips are billed by the second. MiniMax H3 needs a length, and the router refuses
+    // Seedance's -1 ("let the model choose") because such a clip has no price.
+    duration: options.duration === undefined && (isMiniMaxModel(model) || isSeedance25Model(model))
       ? 5
-      : options.duration === undefined && isSeedance25Model(model)
-        ? -1
       : parseOptionalFloat(options.duration),
     aspect: ratio,
     ratio,
