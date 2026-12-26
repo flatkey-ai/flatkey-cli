@@ -53,7 +53,7 @@ test("builds nano image request using gemini-style route", async () => {
 
   assert.equal(
     calls[0].url,
-    "https://router.test/v1beta/models/gemini-3-pro-image:generateContent?key=key",
+    "https://router.test/v1beta/models/gemini-3-pro-image:generateContent",
   );
   assert.equal(calls[0].init.method, "POST");
   assert.equal(calls[0].init.headers.Authorization, "Bearer key");
@@ -194,6 +194,7 @@ test("routes Seedream models to images/generations with image URLs", async () =>
     size: "1024x1024",
     image: ["https://storage.test/a.png", "https://storage.test/b.jpg"],
     response_format: "url",
+    watermark: false,
   });
 });
 
@@ -209,6 +210,7 @@ test("builds Seedream text-to-image request without temp_url", () => {
     model: "seedream-5-0",
     prompt: "a red apple",
     response_format: "url",
+    watermark: false,
   });
   assert.equal("temp_url" in request.body, false);
 });
@@ -279,7 +281,7 @@ test("builds gemini image request with fileData reference parts", () => {
       { name: "image_url", url: "https://storage.test/b.jpg?sig=1", kind: "image" },
     ],
   });
-  assert.match(request.url, /\/v1beta\/models\/gemini-3.1-flash-image:generateContent\?key=key$/);
+  assert.match(request.url, /\/v1beta\/models\/gemini-3.1-flash-image:generateContent$/);
   assert.deepEqual(request.body, {
     contents: [{
       parts: [
@@ -596,7 +598,7 @@ test("builds Seedance 2.5 reference media request with adaptive ratio", () => {
 
   assert.equal(request.url, "https://router.test/v1/videos");
   assert.equal(request.body.ratio, "adaptive");
-  assert.equal(request.body.duration, -1);
+  assert.equal(request.body.duration, 5);
   assert.equal(request.body.omni_reference_task_type, "auto");
   assert.deepEqual(request.body.content, [
     { type: "text", text: "保持人物动作和镜头运动" },
@@ -828,7 +830,7 @@ test("plans dry-run requests for target media models", () => {
     apiKey: "key",
     model: "nano-banana-pro-preview",
     prompt: "poster",
-  }).url, /\/v1beta\/models\/nano-banana-pro-preview:generateContent\?key=key$/);
+  }).url, /\/v1beta\/models\/nano-banana-pro-preview:generateContent$/);
 
   assert.equal(planVideoRequest({
     apiKey: "key",

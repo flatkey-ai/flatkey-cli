@@ -131,7 +131,7 @@ Pass a local reference with `--file` or a remote reference with `--image-url`. W
 | --- | --- | --- |
 | GPT Image | `/v1/images/edits` | `images[].image_url` |
 | Gemini image (including Nano Banana) | `/v1beta/models/{model}:generateContent` | `fileData` parts with the URL and MIME type |
-| Seedream | `/v1/images/generations` | An `image` array of URLs. The default output is a provider-hosted JPEG. Seedream 5 supports `--output-format png` or `jpeg`. |
+| Seedream | `/v1/images/generations` | An `image` array of URLs. The default output is a provider-hosted JPEG. Seedream 5 supports `--output-format png` or `jpeg`. The "AI-generated" mark in the corner is off; `--watermark true` turns it on. |
 | Grok Imagine | `/v1/images/edits` | One `image` object or an `images` array. Native xAI accepts up to five references. The subscription channel accepts three. |
 
 `grok-2-image-1212` generates images from text. For Grok edits, choose an Imagine model. To set `--quality`, use `grok-imagine-image-2.0` with `low`, `medium`, or `auto`.
@@ -193,7 +193,7 @@ reference. If the selected upstream model cannot fetch video references, the
 CLI explicitly falls back to three depth keyframes and reports that mode in
 JSON output as `depth-keyframes-fallback`.
 
-The available `--ratio` values are `16:9`, `9:16`, `4:3`, `3:4`, `21:9`, `1:1`, and `adaptive`. Seedance supports `480p`, `720p`, and `1080p`. MiniMax H3 accepts `--resolution 768P` (the default) or `2K`. Video requests enable audio by default. Use `--generate-audio false` for a silent clip.
+The available `--ratio` values are `16:9`, `9:16`, `4:3`, `3:4`, `21:9`, `1:1`, and `adaptive`. Seedance supports `480p`, `720p`, and `1080p`. MiniMax H3 accepts `--resolution 768P` (the default) or `2K`. Video requests enable audio by default. Use `--generate-audio false` for a silent clip. Without `--duration`, MiniMax H3 and Seedance 2.5 make a 5-second clip.
 
 Local reference images are uploaded through Flatkey temporary media first:
 
