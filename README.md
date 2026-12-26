@@ -344,6 +344,18 @@ flatkey video generate \
   --json
 ```
 
+## Agent Skill
+
+[`skills/flatkey-media`](skills/flatkey-media/SKILL.md) is an [Agent Skill](https://agentskills.io) for this CLI. With it, a coding agent plans the pictures and clips, names the price, asks for a yes, previews every request for free and checks the result before it hands it over.
+
+```bash
+# Claude Code, Codex, Cursor and other agents
+npx skills add flatkey-ai/flatkey-cli --skill flatkey-media
+
+# Hermes Agent
+hermes skills install flatkey-ai/flatkey-cli/skills/flatkey-media
+```
+
 ## Routing
 
 - API router (generation, models, credits, status): `https://router.flatkey.ai`
