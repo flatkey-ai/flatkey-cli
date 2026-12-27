@@ -1,0 +1,10 @@
+{
+	"node": "@flatkey-ai/n8n-nodes-flatkey.flatkey",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Marketing & Content", "Development"],
+	"resources": {
+		"credentialDocumentation": [{ "url": "https://docs.flatkey.ai/guides/n8n" }],
+		"primaryDocumentation": [{ "url": "https://docs.flatkey.ai/guides/n8n" }]
+	}
+}

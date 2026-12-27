@@ -1,0 +1,70 @@
+{
+  "name": "@flatkey-ai/n8n-nodes-flatkey",
+  "version": "0.1.0",
+  "description": "n8n nodes for Flatkey: generate images and videos and run chat models in the AI Agent with one API key",
+  "license": "MIT",
+  "homepage": "https://flatkey.ai",
+  "keywords": [
+    "n8n-community-node-package",
+    "n8n",
+    "flatkey",
+    "ai",
+    "image-generation",
+    "video-generation",
+    "chat-model",
+    "deepseek",
+    "seedance",
+    "seedream",
+    "kling",
+    "gemini"
+  ],
+  "author": {
+    "name": "Flatkey",
+    "email": "support@flatkey.ai",
+    "url": "https://flatkey.ai"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flatkey-ai/n8n-nodes-flatkey.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flatkey-ai/n8n-nodes-flatkey/issues"
+  },
+  "scripts": {
+    "build": "n8n-node build",
+    "dev": "n8n-node dev",
+    "format": "prettier --write credentials nodes test",
+    "lint": "n8n-node lint",
+    "lint:fix": "n8n-node lint --fix",
+    "test": "node --test test/*.test.js"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.tsbuildinfo"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "aiNodeSdkVersion": 1,
+    "strict": true,
+    "credentials": [
+      "dist/credentials/FlatkeyApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/Flatkey/Flatkey.node.js",
+      "dist/nodes/LmChatFlatkey/LmChatFlatkey.node.js"
+    ]
+  },
+  "devDependencies": {
+    "@n8n/node-cli": "1.7.4",
+    "eslint": "9.39.4",
+    "prettier": "3.8.3",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "@n8n/ai-node-sdk": "*",
+    "n8n-workflow": "*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
