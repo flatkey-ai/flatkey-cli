@@ -74,6 +74,24 @@ test("a failed signed artifact download exposes HTTP details without printing th
   });
 });
 
+test("a download that never connects says that the file was generated", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "flatkey-artifact-offline-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  await assert.rejects(persistArtifacts({
+    kind: "image",
+    response: { data: [{ url: "https://cdn.test/result.png?signature=private-test-value" }] },
+    output: join(outDir, "result.png"),
+    fetch: async () => {
+      throw Object.assign(new Error("fetch failed"), { code: "network_error" });
+    },
+  }), (error) => {
+    assert.equal(error.code, "artifact_download_failed");
+    assert.match(error.message, /was generated/);
+    assert.doesNotMatch(error.message, /private-test-value/);
+    return true;
+  });
+});
+
 test("saves data url gif artifacts with mime extension", async () => {
   const outDir = await mkdtemp(join(tmpdir(), "flatkey-artifacts-"));
 

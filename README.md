@@ -130,8 +130,8 @@ Pass a local reference with `--file` or a remote reference with `--image-url`. W
 | Image model | Endpoint with references | Reference format |
 | --- | --- | --- |
 | GPT Image | `/v1/images/edits` | `images[].image_url` |
-| Gemini image (including Nano Banana) | `/v1beta/models/{model}:generateContent` | `fileData` parts with the URL and MIME type |
-| Seedream | `/v1/images/generations` | An `image` array of URLs. The default output is a provider-hosted JPEG. Seedream 5 supports `--output-format png` or `jpeg`. The "AI-generated" mark in the corner is off; `--watermark true` turns it on. |
+| Gemini image (including Nano Banana) | `/v1beta/models/{model}:generateContent` | `fileData` parts with the URL and MIME type. `gemini-3.1-flash-image` answers with a JPEG, so name the file `.jpg`. |
+| Seedream | `/v1/images/generations` | An `image` array of URLs. The default output is a JPEG. With `-o` it comes inside the answer, without `-o` you get a link to the provider's storage. Seedream 5 supports `--output-format png` or `jpeg`. The "AI-generated" mark in the corner is off; `--watermark true` turns it on. |
 | Grok Imagine | `/v1/images/edits` | One `image` object or an `images` array. Native xAI accepts up to five references. The subscription channel accepts three. |
 
 `grok-2-image-1212` generates images from text. For Grok edits, choose an Imagine model. To set `--quality`, use `grok-imagine-image-2.0` with `low`, `medium`, or `auto`.

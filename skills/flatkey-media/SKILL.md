@@ -102,7 +102,7 @@ flatkey image generate --model gpt-image-2.6-flare --output-format gif --frame-c
   -o out/crane.gif --json
 ```
 
-The answer names the saved files under `artifacts`. Repeat `--file` for more references. `-o` replaces a file that already has this name, so give every try its own name.
+The answer names the saved files under `artifacts`. Repeat `--file` for more references. `-o` replaces a file that already has this name, so give every try its own name. `gemini-3.1-flash-image` answers with a JPEG: name its file `.jpg`.
 
 Videos take minutes. Start them without waiting and write down the `taskId` at once:
 
@@ -149,6 +149,7 @@ A failed command ends with exit code 1. With `--json`, stderr holds `error.messa
 | `image_no_output` | No picture came back. Say so, and ask before another try. |
 | `video_wait_timeout` | The clip is still in work. Go on with `error.taskId`, don't order it again. |
 | `error.taskStatus` is `failed` | Read the message. A failed clip is refunded: check the balance, then ask before another try. |
+| `artifact_download_failed` | The file was made and is paid for, but it didn't arrive. For a clip, run `flatkey video download` with `error.taskId`, which costs nothing. A picture can't be fetched again, so ask before another try. |
 | `network_error`, or status 500 and higher | The order may have arrived, so the CLI doesn't repeat it. Check the balance before another try. |
 | "Missing or invalid Flatkey API key" | The person runs `flatkey login`. |
 | Status 402 | The balance is used up. The person adds credit at https://console.flatkey.ai/wallet. |

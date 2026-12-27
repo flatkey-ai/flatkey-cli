@@ -137,7 +137,17 @@ async function writeLocalArtifact(location, bytes) {
 }
 
 async function downloadArtifact({ url, fetchImpl }) {
-  const response = await fetchImpl(url, { headers: CLI_REQUEST_HEADERS });
+  let response;
+  try {
+    response = await fetchImpl(url, { headers: CLI_REQUEST_HEADERS });
+  } catch (cause) {
+    if (cause.code !== "network_error") throw cause;
+    // "fetch failed" alone reads as if nothing was generated, and invites a second paid try.
+    throw new FlatkeyError("The file was generated, but downloading it failed (network error).", {
+      code: "artifact_download_failed",
+      cause,
+    });
+  }
   if (!response.ok) {
     await response.body?.cancel?.();
     throw responseError(response, undefined, {

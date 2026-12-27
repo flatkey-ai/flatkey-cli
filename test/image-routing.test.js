@@ -49,6 +49,28 @@ test("Seedream leaves its mark out unless --watermark true asks for it", () => {
   }
 });
 
+test("a Seedream picture for a named file comes inside the answer, not by link", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "flatkey-image-result-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const output = join(dir, "hero.jpg");
+  const calls = [];
+  const options = { model: "seedream-5-0", prompt, output, api_key: "test", json: true };
+  const result = await runCommand({ group: "image", action: "generate", options }, {
+    configDir: dir,
+    env: {},
+    fetch: async (url, init) => {
+      calls.push([new URL(url).pathname, JSON.parse(init.body).response_format]);
+      return Response.json({ data: [{ b64_json: bytes.toString("base64") }] });
+    },
+  });
+  assert.deepEqual(calls, [["/v1/images/generations", "b64_json"]]);
+  assert.deepEqual(result.artifacts, [{ path: output }]);
+  assert.deepEqual(await readFile(output), bytes);
+  assert.equal(result.response.data[0].b64_json, "<artifact omitted>");
+  assert.equal(planImageRequest({ ...options, response_format: "url" }).body.response_format, "url");
+});
+
 test("Gemini requests carry the key in the headers, not in the address", () => {
   const request = planImageRequest({ apiKey: "secret-key", model: "gemini-3.1-flash-image", prompt });
   assert.equal(new URL(request.url).search, "");

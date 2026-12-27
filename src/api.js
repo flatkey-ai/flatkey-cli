@@ -142,7 +142,9 @@ function planSeedreamImage(options, model, mediaInputs) {
     size: options.size,
     image: mediaInputs.length ? mediaInputs.map((entry) => entry.url) : undefined,
     output_format: validateOptionalValue(format, ["png", "jpeg"], "output format"),
-    response_format: imageResponseFormat(options),
+    // A link points to the model maker's storage. When that download fails, a paid
+    // picture is lost, so a picture that goes into a named file comes in the answer.
+    response_format: imageResponseFormat(options, options.output ? "b64_json" : "url"),
     // Seedream prints an "AI-generated" mark in the corner unless this is false.
     watermark: parseOptionalBoolean(options.watermark) ?? false,
   }));
@@ -177,8 +179,8 @@ function planGrokImage(options, model, mediaInputs) {
   return planJsonPost(options, "/v1/images/edits", payload);
 }
 
-function imageResponseFormat(options) {
-  const format = optionValue(options, "response_format", "responseFormat") ?? "url";
+function imageResponseFormat(options, fallback = "url") {
+  const format = optionValue(options, "response_format", "responseFormat") ?? fallback;
   return validateOptionalValue(format, ["url", "b64_json"], "response format");
 }
 
