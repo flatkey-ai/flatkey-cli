@@ -192,6 +192,7 @@ Options:
   --frame-count <count>           Animation frames for gif output, gpt image models only
   --frame-duration-ms <ms>        Milliseconds per gif frame, gpt image models only
   --complexity <level>            Animation complexity, e.g. low; gpt image models only
+  --watermark <true|false>        Seedream's "AI-generated" mark in the corner, default false
   --file <path>                  Local image input, repeatable
   --image-url <url>               Remote image input, repeatable
   --output, -o <file>             Write image file
@@ -253,7 +254,7 @@ Commands:
 
 Options:
   --model <model>                Select a video model available to your account
-  --duration <seconds>            Video duration
+  --duration <seconds>            Video duration, default 5 for MiniMax H3 and Seedance 2.5
   --ratio <value>                 16:9, 9:16, 4:3, 3:4, 21:9, 1:1, or adaptive
   --resolution <value>            768P (default) or 2K for MiniMax H3. Other models accept 480p, 720p, 1080p
   --no-wait                      Return the task ID when an asynchronous video is submitted
@@ -282,7 +283,7 @@ Options:
 
 Options:
   --model <model>                Select a video model available to your account
-  --duration <seconds>            Video duration
+  --duration <seconds>            Video duration, default 5 for MiniMax H3 and Seedance 2.5
   --ratio <value>                 16:9, 9:16, 4:3, 3:4, 21:9, 1:1, or adaptive. Seedance 2.5 first frames use adaptive
   --resolution <value>            768P (default) or 2K for MiniMax H3. Other models accept 480p, 720p, 1080p
   --no-wait                      Return the task ID when an asynchronous video is submitted

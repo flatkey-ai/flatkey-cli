@@ -28,15 +28,54 @@ test("Seedream generates and edits on generations with ordered references", () =
   const model = "seedream-5-0-pro";
   const text = planImageRequest({ model, prompt });
   assert.equal(new URL(text.url).pathname, "/v1/images/generations");
-  assert.deepEqual(text.body, { model, prompt, response_format: "url" });
+  assert.deepEqual(text.body, { model, prompt, response_format: "url", watermark: false });
   const edit = planImageRequest({ model, prompt, size: "2K", image_url: references, output_format: "png" });
   assert.equal(new URL(edit.url).pathname, "/v1/images/generations");
-  assert.deepEqual(edit.body, { model, prompt, image: references, size: "2K", output_format: "png", response_format: "url" });
+  assert.deepEqual(edit.body, { model, prompt, image: references, size: "2K", output_format: "png", response_format: "url", watermark: false });
   assert.throws(() => planImageRequest({ model, prompt, n: "2" }), /--n/);
   assert.throws(() => planImageRequest({ model, prompt, quality: "high" }), /--quality/);
   assert.throws(() => planImageRequest({ model, prompt, output_format: "gif" }), /--output-format/);
   assert.throws(() => planImageRequest({ model, prompt, temp_url: true }), /temp_url/);
   assert.throws(() => planImageRequest({ model: "seedream-4-5-251128", prompt, output_format: "png" }), /--output-format/);
+});
+
+test("Seedream leaves its mark out unless --watermark true asks for it", () => {
+  const options = { model: "seedream-5-0", prompt };
+  assert.equal(planImageRequest({ ...options, watermark: "true" }).body.watermark, true);
+  assert.equal(planImageRequest({ ...options, watermark: "false" }).body.watermark, false);
+  assert.throws(() => planImageRequest({ ...options, watermark: "maybe" }), /Allowed values: true, false/);
+  for (const model of ["gpt-image-2.6-flare", "gemini-3.1-flash-image", "grok-imagine-image-2.0"]) {
+    assert.throws(() => planImageRequest({ model, prompt, watermark: "false" }), /--watermark is only supported by Seedream/);
+  }
+});
+
+test("a Seedream picture for a named file comes inside the answer, not by link", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "flatkey-image-result-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const output = join(dir, "hero.jpg");
+  const calls = [];
+  const options = { model: "seedream-5-0", prompt, output, api_key: "test", json: true };
+  const result = await runCommand({ group: "image", action: "generate", options }, {
+    configDir: dir,
+    env: {},
+    fetch: async (url, init) => {
+      calls.push([new URL(url).pathname, JSON.parse(init.body).response_format]);
+      return Response.json({ data: [{ b64_json: bytes.toString("base64") }] });
+    },
+  });
+  assert.deepEqual(calls, [["/v1/images/generations", "b64_json"]]);
+  assert.deepEqual(result.artifacts, [{ path: output }]);
+  assert.deepEqual(await readFile(output), bytes);
+  assert.equal(result.response.data[0].b64_json, "<artifact omitted>");
+  assert.equal(planImageRequest({ ...options, response_format: "url" }).body.response_format, "url");
+});
+
+test("Gemini requests carry the key in the headers, not in the address", () => {
+  const request = planImageRequest({ apiKey: "secret-key", model: "gemini-3.1-flash-image", prompt });
+  assert.equal(new URL(request.url).search, "");
+  assert.equal(request.headers["x-goog-api-key"], "secret-key");
+  assert.equal(request.headers.Authorization, "Bearer secret-key");
 });
 
 test("Gemini passes native image sizes and rejects unsupported generation controls", () => {
