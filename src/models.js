@@ -1,7 +1,7 @@
 export function imageModelFamily(model) {
   const name = String(model ?? "").trim().toLowerCase().split("/").at(-1);
   if (/^(?:gpt(?:-?4o)?|chatgpt)-image(?:$|[-._])/.test(name)) return "gpt";
-  if (/^nano-?banana(?:$|[-._\d])/.test(name)
+  if (/^(?:gemini-)?nano-?banana(?:$|[-._\d])/.test(name)
     || (/^gemini-/.test(name) && /[-._]image(?:$|[-._])/.test(name))) return "gemini";
   if (/(?:^|[-._:])seedream(?:$|[-._\d])/.test(name)) return "seedream";
   if (/^grok-(?:imagine|\d+(?:\.\d+)*)-image(?:$|[-._])/.test(name)) return "grok";
