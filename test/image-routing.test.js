@@ -15,6 +15,7 @@ test("routes only known image model families", () => {
   for (const [id, family] of [
     ["gpt-image-2.6", "gpt"], ["chatgpt-image-latest", "gpt"],
     ["nano-banana-pro-preview", "gemini"], ["gemini-3.1-flash-image-preview", "gemini"],
+    ["gemini-nano-banana-3", "gemini"], ["google/gemini-nano-banana-3", "gemini"],
     ["dola-seedream-5-0-pro-260628", "seedream"], ["doubao-seedream-4-5", "seedream"],
     ["bytedance-seedream-5-0", "seedream"], ["bytedance/seedream-4-5", "seedream"],
     ["grok-imagine-image-2.0", "grok"], ["grok-2-image-1212", "grok"],
