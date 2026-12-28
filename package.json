@@ -1,6 +1,6 @@
 {
   "name": "@flatkey-ai/cli",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "description": "Flatkey media generation CLI for image, video, audio, credits, status, and models.",
   "type": "module",
   "bin": {
@@ -17,6 +17,11 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "homepage": "https://flatkey.ai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flatkey-ai/flatkey-cli.git"
   },
   "license": "MIT"
 }
