@@ -53,29 +53,32 @@ export function planImageRequest(options) {
       code: "unsupported_image_model",
     });
   }
+  if (typeof options.prompt !== "string" || !options.prompt.trim()) {
+    throw new FlatkeyError("Supply a nonempty image --prompt.", { code: "missing_image_prompt" });
+  }
   if (options.watermark !== undefined && family !== "seedream") {
     throw new Error(`--watermark is only supported by Seedream models, not ${model}.`);
   }
+  const aspect = imageAspect(options, model, family);
   const mediaInputs = orderedMediaInputs(options);
   if (mediaInputs.length > 5) throw new Error("Too many reference images for flatkey image generate: maximum 5.");
   if (mediaInputs.some((entry) => entry.kind === "video")) {
     throw new Error("Image models only accept image inputs.");
   }
   if (family === "gpt") {
-    const responseFormat = options.response_format ?? options.responseFormat ?? "url";
-    const tempUrl = options.temp_url ?? options.tempUrl;
+    const responseFormat = imageResponseFormat(options);
+    const tempUrl = parseOptionalBoolean(options.temp_url ?? options.tempUrl) ?? (responseFormat === "url");
+    if (tempUrl && responseFormat === "b64_json") throw new Error("Disable temp_url for --response-format b64_json.");
+    const outputFormat = validateOptionalValue(optionValue(options, "output_format", "outputFormat"), IMAGE_OUTPUT_FORMATS, "output format");
     const payload = cleanObject({
       model,
       prompt: options.prompt,
-      size: options.size,
+      size: canvasSize(options.size, model),
       n: parseOptionalPositiveInteger(options.n, "--n"),
       quality: options.quality,
       // Animated GIF output and its frame controls are gpt-image-2.6 features.
-      output_format: validateOptionalValue(
-        optionValue(options, "output_format", "outputFormat"),
-        IMAGE_OUTPUT_FORMATS,
-        "output format",
-      ),
+      output_format: outputFormat,
+      output_compression: imageCompression(optionValue(options, "output_compression", "outputCompression"), outputFormat),
       frame_count: parseOptionalPositiveInteger(
         optionValue(options, "frame_count", "frameCount"),
         "frame count",
@@ -86,8 +89,12 @@ export function planImageRequest(options) {
       ),
       complexity: options.complexity,
       response_format: responseFormat,
-      temp_url: tempUrl ?? true,
+      temp_url: tempUrl,
     });
+    if ((payload.output_format === "gif" || payload.complexity !== undefined)
+      && !/^gpt-image-2\.6(?:$|-)/i.test(model.split("/").at(-1))) {
+      throw new Error("GIF output and --complexity require GPT Image 2.6.");
+    }
     if (payload.frame_count !== undefined || payload.frame_duration_ms !== undefined) {
       if (payload.output_format !== "gif") throw new Error("Frame controls require --output-format gif.");
       if (payload.frame_count < 2 || payload.frame_count > 16) throw new Error("Invalid frame count. Use 2 to 16 frames.");
@@ -111,10 +118,12 @@ export function planImageRequest(options) {
     throw new Error(`temp_url is unsupported for ${model}. Use response_format=url for hosted images.`);
   }
   if (family === "seedream") return planSeedreamImage(options, model, mediaInputs);
-  if (family === "grok") return planGrokImage(options, model, mediaInputs);
+  if (family === "grok") return planGrokImage(options, model, mediaInputs, aspect);
 
+  if (optionValue(options, "response_format", "responseFormat") !== undefined) throw new Error(`--response-format is unsupported for ${model}.`);
   if (options.quality !== undefined) throw new Error(`--quality is unsupported for ${model}.`);
   assertSingleImageCount(options.n, model);
+  const imageConfig = geminiImageConfig(model, options.size, aspect);
   const path = `/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   return planRequest(options, path, {
     method: "POST",
@@ -134,11 +143,30 @@ export function planImageRequest(options) {
       }],
       generationConfig: {
         responseModalities: ["TEXT", "IMAGE"],
-        ...(options.size === undefined ? {} : { imageConfig: geminiImageSize(options.size) }),
+        ...(imageConfig ? { imageConfig } : {}),
       },
       temp_url: true,
     },
   });
+}
+
+const seedreamTiers = new Map([
+  ["seedream-5-0-pro", ["1K", "1.5K", "2K"]],
+  ["seedream-5-0", ["2K", "3K", "4K"]],
+  ["seedream-5-0-flash", []],
+  ["seedream-4-5", ["2K", "4K"]],
+]);
+
+function canvasSize(size, model) {
+  if (size === undefined) return undefined;
+  const value = String(size).trim().toLowerCase().replace("×", "x");
+  if (/^[1-9]\d*x[1-9]\d*$/.test(value) && value.split("x").every(n => Number.isSafeInteger(Number(n)))) return value;
+  const seedream = imageModelFamily(model) === "seedream";
+  const tiers = seedream ? seedreamTiers.get(model.toLowerCase().split("/").at(-1)) ?? ["1K", "1.5K", "2K", "3K", "4K"] : [];
+  if (tiers.includes(value.toUpperCase())) return value.toUpperCase();
+  if (!seedream && value === "auto") return value;
+  const choices = ["WIDTHxHEIGHT", ...(seedream ? tiers : ["auto"])];
+  throw new Error(`Invalid --size for ${model}. Use ${choices.join(", ")}.`);
 }
 
 function planSeedreamImage(options, model, mediaInputs) {
@@ -151,18 +179,18 @@ function planSeedreamImage(options, model, mediaInputs) {
   return planJsonPost(options, "/v1/images/generations", cleanObject({
     model,
     prompt: options.prompt,
-    size: options.size,
+    size: canvasSize(options.size, model),
     image: mediaInputs.length ? mediaInputs.map((entry) => entry.url) : undefined,
     output_format: validateOptionalValue(format, ["png", "jpeg"], "output format"),
     // A link points to the model maker's storage. When that download fails, a paid
     // picture is lost, so a picture that goes into a named file comes in the answer.
-    response_format: imageResponseFormat(options, options.output ? "b64_json" : "url"),
+    response_format: imageResponseFormat(options, options.output || options.out ? "b64_json" : "url"),
     // Seedream prints an "AI-generated" mark in the corner unless this is false.
     watermark: parseOptionalBoolean(options.watermark) ?? false,
   }));
 }
 
-function planGrokImage(options, model, mediaInputs) {
+function planGrokImage(options, model, mediaInputs, aspect) {
   const modelId = model.toLowerCase().split("/").at(-1);
   if (!modelId.startsWith("grok-imagine-image")) {
     if (mediaInputs.length) throw new Error(`Model ${model} cannot edit reference images. Use a Grok Imagine image model.`);
@@ -171,8 +199,8 @@ function planGrokImage(options, model, mediaInputs) {
   if (options.quality !== undefined && modelId !== "grok-imagine-image-2.0") {
     throw new Error(`--quality for Grok images requires grok-imagine-image-2.0. Selected model: ${model}.`);
   }
-  const n = options.n === undefined ? undefined : Number(options.n);
-  if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 10)) {
+  const n = parseOptionalPositiveInteger(options.n, "--n");
+  if (n > 10) {
     throw new Error(`Invalid --n for ${model}: expected an integer from 1 to 10.`);
   }
   const size = options.size === undefined ? undefined : String(options.size).trim().toLowerCase();
@@ -181,6 +209,7 @@ function planGrokImage(options, model, mediaInputs) {
     prompt: options.prompt,
     n,
     quality: options.quality === "auto" ? undefined : validateOptionalValue(options.quality, ["low", "medium"], "quality"),
+    aspect_ratio: aspect,
     resolution: validateOptionalValue(size, ["1k", "2k"], "Grok image size"),
     response_format: imageResponseFormat(options),
   });
@@ -193,28 +222,54 @@ function planGrokImage(options, model, mediaInputs) {
 
 function imageResponseFormat(options, fallback = "url") {
   const format = optionValue(options, "response_format", "responseFormat") ?? fallback;
-  return validateOptionalValue(format, ["url", "b64_json"], "response format");
+  return validateOptionalValue(format, ["url", "b64_json"], "--response-format");
 }
 
 function assertSingleImageCount(value, model) {
-  if (value !== undefined && Number(value) !== 1) {
+  if (value !== undefined && parseOptionalPositiveInteger(value, "--n") !== 1) {
     throw new Error(`--n for ${model} must be 1.`);
   }
 }
 
-function geminiImageSize(size) {
-  const value = String(size).trim().toUpperCase();
-  const tiers = ["1K", "2K", "4K"];
-  const ratios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
-  if (tiers.includes(value)) return { imageSize: value };
-  if (ratios.includes(value)) return { aspectRatio: value };
-  throw new Error(`Invalid Gemini --size: ${size}. Use 1K, 2K, 4K or a supported aspect ratio.`);
+function imageCompression(value, outputFormat) {
+  if (value === undefined) return undefined;
+  if (!["jpeg", "webp"].includes(outputFormat)) throw new Error("--output-compression requires --output-format jpeg or webp.");
+  if (!/^\d+$/.test(String(value)) || Number(value) > 100) throw new Error("Invalid --output-compression. Use an integer from 0 to 100.");
+  return Number(value);
+}
+
+const GEMINI_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+const GROK_RATIOS = ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "2:1", "1:2", "19.5:9", "9:19.5", "20:9", "9:20"];
+
+function imageAspect({ ratio, aspect }, model, family) {
+  if (ratio === undefined && aspect === undefined) return undefined;
+  if (ratio !== undefined && aspect !== undefined && ratio !== aspect) throw new Error("--ratio and --aspect must agree.");
+  if (family !== "gemini" && !/^(?:.*\/)?grok-imagine-image/i.test(model)) {
+    throw new Error(`--ratio and --aspect are unsupported for ${model}.`);
+  }
+  return validateOptionalValue(ratio ?? aspect, family === "gemini" ? GEMINI_RATIOS : GROK_RATIOS, "--ratio/--aspect");
+}
+
+function geminiImageConfig(model, size, aspect) {
+  if (size === undefined && aspect === undefined) return undefined;
+  const value = size === undefined ? undefined : String(size).trim().toUpperCase();
+  const sizeRatio = GEMINI_RATIOS.includes(value) ? value : undefined;
+  if (sizeRatio && aspect && aspect !== sizeRatio) throw new Error("The ratio in --size must agree with --ratio or --aspect.");
+  const aspectRatio = aspect ?? sizeRatio;
+  const imageSize = sizeRatio ? undefined : value;
+  const id = model.toLowerCase().split("/").at(-1);
+  const lite = id === "gemini-3.1-flash-lite-image";
+  if (lite && ["4:5", "5:4"].includes(aspectRatio)) throw new Error(`Unsupported aspect ratio ${aspectRatio} for ${model}.`);
+  if (imageSize !== undefined && id.startsWith("gemini-2.5-flash-image")) throw new Error(`Use an aspect ratio for --size on ${model}.`);
+  validateOptionalValue(imageSize, lite ? ["1K"] : ["1K", "2K", "4K"], "Gemini --size");
+  return cleanObject({ imageSize, aspectRatio });
 }
 
 // gpt-image animation and complexity controls have no Gemini equivalent, so
 // silently dropping them would hand back a still PNG with a .gif name.
 const GPT_IMAGE_ONLY_OPTIONS = [
   ["output_format", "outputFormat"],
+  ["output_compression", "outputCompression"],
   ["frame_count", "frameCount"],
   ["frame_duration_ms", "frameDurationMs"],
   ["complexity"],
@@ -284,9 +339,9 @@ export function planAudioRequest(options) {
     text: options.text ?? options.prompt,
     model_id: options.model ?? options.model_id ?? "eleven_multilingual_v2",
     voice_settings: cleanObject({
-      stability: parseOptionalFloat(options.stability),
-      similarity_boost: parseOptionalFloat(optionValue(options, "similarityBoost", "similarity_boost")),
-      style: parseOptionalFloat(options.style),
+      stability: audioNumber(options.stability, "--stability"),
+      similarity_boost: audioNumber(optionValue(options, "similarityBoost", "similarity_boost"), "--similarity-boost"),
+      style: audioNumber(options.style, "--style"),
     }),
   }));
 }
@@ -298,7 +353,7 @@ export function generateAudioSfx(options) {
 export function planAudioSfxRequest(options) {
   return planJsonPost(options, "/v1/sound-generation", cleanObject({
     text: options.text ?? options.prompt,
-    duration_seconds: parseOptionalFloat(optionValue(options, "durationSeconds", "duration_seconds", "duration")),
+    duration_seconds: audioNumber(optionValue(options, "durationSeconds", "duration_seconds", "duration"), "--duration"),
   }));
 }
 
@@ -309,7 +364,7 @@ export function generateAudioMusic(options) {
 export function planAudioMusicRequest(options) {
   return planJsonPost(options, "/v1/music", cleanObject({
     prompt: options.prompt,
-    music_length_ms: parseOptionalInteger(optionValue(options, "musicLengthMs", "music_length_ms")),
+    music_length_ms: parseOptionalPositiveInteger(optionValue(options, "musicLengthMs", "music_length_ms"), "--music-length-ms"),
   }));
 }
 
@@ -484,6 +539,13 @@ function isFormData(value) {
   return typeof FormData !== "undefined" && value instanceof FormData;
 }
 
+export function invalidMediaDownload(bytes, mime) {
+  if (!bytes.length || mime === "text/html" || mime === "application/xhtml+xml" || /[+/]json$/.test(mime)) return true;
+  // A CDN can return an error page with HTTP 200 and the original media MIME type.
+  const prefix = bytes.toString("utf8", 0, 256).trimStart();
+  return /^(?:\{|\[|<!doctype\s+html\b|<(?:html|head|body|error)\b)/i.test(prefix);
+}
+
 async function requestBinaryArtifactFromPlan(options, plan) {
   const request = {
     method: plan.method,
@@ -498,9 +560,15 @@ async function requestBinaryArtifactFromPlan(options, plan) {
     logResponseBody(options, body);
     throw responseError(response, body);
   }
-  return {
-    data: [{ data: Buffer.from(await response.arrayBuffer()).toString("base64") }],
-  };
+  const mime = response.headers?.get?.("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (invalidMediaDownload(bytes, mime)) {
+    throw responseError(response, undefined, {
+      message: "The download returned no usable audio.",
+      code: "artifact_download_failed",
+    });
+  }
+  return { data: [{ data: bytes.toString("base64") }] };
 }
 
 function logRequest(options, url, request) {
@@ -571,11 +639,6 @@ function jsonHeaders(apiKey) {
   };
 }
 
-function parseOptionalInteger(value) {
-  if (value === undefined) return undefined;
-  return Number.parseInt(value, 10);
-}
-
 function parseOptionalPositiveInteger(value, name) {
   if (value === undefined) return undefined;
   const parsed = Number(value);
@@ -585,9 +648,15 @@ function parseOptionalPositiveInteger(value, name) {
   return parsed;
 }
 
-function parseOptionalFloat(value) {
+function audioNumber(value, flag) {
   if (value === undefined) return undefined;
-  return Number.parseFloat(value);
+  const number = Number(value);
+  const duration = flag === "--duration";
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(String(value)) || !Number.isFinite(number)
+    || (duration ? number <= 0 : number < 0 || number > 1)) {
+    throw new Error(`Use ${duration ? "a positive duration" : "a number from 0 to 1"} for ${flag}.`);
+  }
+  return number;
 }
 
 function parseOptionalBoolean(value) {

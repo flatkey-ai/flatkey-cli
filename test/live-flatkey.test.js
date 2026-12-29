@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,10 +15,10 @@ test("live flatkey models list and offline request coverage", { skip: !CATALOG_O
   assert.ok(process.env.FLATKEY_API_KEY, "FLATKEY_API_KEY is required");
   const home = await mkdtemp(join(tmpdir(), "flatkey-catalog-"));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const { models } = JSON.parse((await runCli(["models", "--json"], { HOME: home, USERPROFILE: home })).stdout);
+  const { models } = JSON.parse((await runCli(["models", "--capabilities", "--json"], { HOME: home, USERPROFILE: home })).stdout);
   assert.ok(models?.length > 0);
   const gaps = [];
-  for (const { id, type, cliSupported, command } of models) {
+  for (const { id, type, cliSupported, command, capabilities } of models) {
     if (cliSupported !== true) {
       gaps.push(`${id}: no confirmed ${type} adapter`);
       continue;
@@ -29,12 +29,18 @@ test("live flatkey models list and offline request coverage", { skip: !CATALOG_O
         ? ["audio", "video-to-music", "--file", "shot.mp4", "--duration", "5"]
         : [type, "generate", "--prompt", "A tree beside a lake"];
     try {
-      const result = await runCommand(parseArgv([...args, "--model", id, "--dry-run", "--json"]), {
-        configDir: home, env: {}, fetch: () => assert.fail("A preview sent a network request"),
-      });
-      assert.equal(result.dryRun, true);
-      assert.equal(result.request.method, "POST");
-      assert.ok(result.request.body.model === id || result.request.url.includes(`/${encodeURIComponent(id)}:generateContent`));
+      assert.ok(capabilities?.options.includes("--out"));
+      assert.ok(capabilities.outputFormats.length > 0);
+      for (const format of [undefined, ...capabilities.outputFormats]) {
+        const flags = format ? ["--output-format", format] : [];
+        const result = await runCommand(parseArgv([...args, "--model", id, ...flags, "--out", home, "--dry-run", "--json"]), {
+          configDir: home, env: {}, fetch: () => assert.fail("A preview sent a network request"),
+        });
+        assert.equal(result.dryRun, true);
+        assert.equal(result.request.method, "POST");
+        assert.ok(result.request.body.model === id || result.request.url.includes(`/${encodeURIComponent(id)}:generateContent`));
+        if (format) assert.equal(result.outputFormat ?? result.request.body.output_format, format);
+      }
     } catch (error) {
       gaps.push(`${id}: ${error.message}`);
     }
@@ -107,14 +113,22 @@ const cases = [
 ];
 
 for (const item of cases) {
-  test(`live flatkey ${item.name}${item.dryRun ? " dry-run" : ""}`, { skip: !LIVE }, async () => {
+  test(`live flatkey ${item.name}${item.dryRun ? " dry-run" : ""}`, { skip: !LIVE }, async (t) => {
     assert.ok(process.env.FLATKEY_API_KEY, "FLATKEY_API_KEY is required");
     const outDir = await mkdtemp(join(tmpdir(), "flatkey-live-"));
-    const args = [...item.args, "--out", outDir];
+    t.after(() => rm(outDir, { recursive: true, force: true }));
+    const args = item.paid ? [...item.args, "--out", outDir] : [...item.args];
     if (item.dryRun) args.push("--dry-run");
-    const result = await runCli(args);
+    const result = await runCli(args, { HOME: outDir, USERPROFILE: outDir });
     const payload = JSON.parse(result.stdout);
     item.expect(payload);
+    if (item.paid && !item.dryRun) {
+      assert.equal(payload.state, "completed");
+      assert.equal(payload.output, payload.artifacts[0].path);
+      assert.equal(dirname(payload.output), outDir);
+      assert.ok((await stat(payload.output)).size > 0);
+      if (payload.kind === "text") assert.equal(await readFile(payload.output, "utf8"), payload.text);
+    }
   });
 }
 

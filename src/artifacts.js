@@ -1,12 +1,15 @@
-import { mkdir, mkdtemp, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, join } from "node:path";
 
-import { FlatkeyError, getResponseMetadata, responseError } from "./api.js";
+import { FlatkeyError, getResponseMetadata, invalidMediaDownload, responseError } from "./api.js";
+import { imageDimensions, imageExtension, prepareImageOutput } from "./image-output.js";
 import { CLI_REQUEST_HEADERS } from "./requestHeaders.js";
 import { videoOutputFormat } from "./video/shared.js";
 
 const DEFAULT_EXTENSIONS = {
+  text: "txt",
+  decision: "json",
   audio: "mp3",
   image: "png",
   video: "mp4",
@@ -29,6 +32,9 @@ const MIME_EXTENSIONS = {
 };
 
 const FORMAT_EXTENSIONS = {
+  txt: "txt",
+  md: "md",
+  json: "json",
   mp3: "mp3",
   m4a: "m4a",
   wav: "wav",
@@ -41,6 +47,27 @@ const FORMAT_EXTENSIONS = {
   mp4: "mp4",
 };
 
+export async function checkDestination({ output, out }) {
+  const path = expandHomePath(output ?? out);
+  if (!path) return;
+  try {
+    const info = await stat(path);
+    if (output && info.isDirectory()) throw new Error("Use --out for a directory or supply a filename with --output.");
+    if (out && !info.isDirectory()) throw new Error("Use --output for a file or supply a directory with --out.");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+export async function persistText(kind, content, { output, out }, format) {
+  if (!output && !out) return [];
+  output = expandHomePath(output);
+  const outDir = expandHomePath(out);
+  const index = output ? 0 : await nextArtifactIndex({ kind, outDir, format });
+  const extension = artifactExtension({ kind, format });
+  return [await writeLocalArtifact({ kind, output, outDir, index, extension }, Buffer.from(content, "utf8"))];
+}
+
 export async function persistArtifacts({
   kind,
   response,
@@ -52,11 +79,12 @@ export async function persistArtifacts({
   fetch: fetchImpl = fetch,
 }) {
   output = expandHomePath(output);
+  outDir = expandHomePath(outDir);
   const video = kind === "video" ? { format: videoOutputFormat(format, output), tools: videoTools } : undefined;
+  const image = kind === "image" ? { format, tools: videoTools } : undefined;
   const items = kind === "image" ? extractImageItems(response) : extractItems(response);
   const artifacts = [];
   const extension = artifactExtension({ kind, format });
-  await mkdir(output ? dirname(output) : outDir, { recursive: true });
   const startIndex = output ? 0 : await nextArtifactIndex({ kind, outDir, format });
 
   for (const [index, item] of items.entries()) {
@@ -68,16 +96,21 @@ export async function persistArtifacts({
       index: index + startIndex,
       extension: kind === "image" ? item.extension ?? extension : extension,
       video,
+      image,
       downloadRemote,
       fetchImpl,
     });
     if (artifact) artifacts.push(artifact);
   }
 
+  if (!artifacts.length) {
+    throw new FlatkeyError(`The service returned no usable ${kind} file.`, { code: `${kind}_no_output` });
+  }
   return artifacts;
 }
 
 export async function nextArtifactPath({ kind, outDir = "flatkey-output", format }) {
+  outDir = expandHomePath(outDir);
   const extension = artifactExtension({ kind, format });
   const index = await nextArtifactIndex({ kind, outDir, format });
   const number = String(index + 1).padStart(2, "0");
@@ -93,12 +126,12 @@ function artifactExtension({ kind, format }) {
 function expandHomePath(path) {
   if (typeof path !== "string") return path;
   if (path === "~") return homedir();
-  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))) return join(homedir(), path.slice(2));
   return path;
 }
 
-async function persistItem({ kind, item, outDir, output, index, extension, video, downloadRemote, fetchImpl }) {
-  const location = { kind, outDir, output, index, extension, video };
+async function persistItem({ kind, item, outDir, output, index, extension, video, image, downloadRemote, fetchImpl }) {
+  const location = { kind, outDir, output, index, extension, video, image };
   if (kind === "audio" && Buffer.isBuffer(item.data)) return writeLocalArtifact(location, item.data);
   const dataUrl = getString(item, ["url", "video_url", "data_url", "dataUrl", "temp_url"]);
   if (dataUrl?.startsWith("data:")) {
@@ -123,6 +156,25 @@ async function persistItem({ kind, item, outDir, output, index, extension, video
 }
 
 async function writeLocalArtifact(location, bytes) {
+  if (location.image) {
+    if (invalidMediaDownload(bytes)) {
+      throw new FlatkeyError("The response contained no usable image.", { code: "image_no_output" });
+    }
+    try {
+      const prepared = await prepareImageOutput(bytes, location.image.format, location.image.tools);
+      bytes = prepared.bytes;
+      location.extension = prepared.extension ?? location.extension;
+    } catch (error) {
+      const extension = imageExtension(bytes);
+      if (!extension || !["image_conversion_unavailable", "image_conversion_failed", "image_output_format_mismatch"].includes(error.code)) throw error;
+      // Keep the generated original under a new name even if a local encoder is missing.
+      const outDir = location.output ? dirname(location.output) : location.outDir;
+      const saved = await writeLocalArtifact({ kind: "image", outDir, index: location.index, extension }, bytes);
+      error.originalPath = saved.path;
+      error.message += ` Original saved to ${saved.path}.`;
+      throw error;
+    }
+  }
   if (location.video) {
     const { prepareVideoOutput } = await import("./video/output.js");
     const prepared = await prepareVideoOutput(bytes, location.video.format, location.video.tools);
@@ -135,25 +187,26 @@ async function writeLocalArtifact(location, bytes) {
           code: "video_output_extension_mismatch",
         });
       }
-      if (!suffix) location.output += "." + prepared.extension;
     }
   }
+  await mkdir(location.output ? dirname(location.output) : location.outDir, { recursive: true });
+  const dimensions = location.image ? imageDimensions(bytes) : undefined;
   if (location.output) {
-    const path = artifactPath(location);
-    if (location.video) {
-      // Publish only a complete file, including when replacing a previous export.
-      const temp = await mkdtemp(join(dirname(path), ".flatkey-save-"));
-      try {
-        const staged = join(temp, "video");
-        await writeFile(staged, bytes, { flag: "wx" });
-        await rename(staged, path);
-      } finally {
-        await rm(temp, { recursive: true, force: true });
-      }
-    } else {
-      await writeFile(path, bytes);
+    if (!extname(location.output) && location.video) {
+      await checkDestination(location);
+      location.output += "." + location.extension;
     }
-    return { path };
+    const path = artifactPath(location);
+    // Publish only a complete file, including when replacing a previous export.
+    const temp = await mkdtemp(join(dirname(path), ".flatkey-save-"));
+    try {
+      const staged = join(temp, "file");
+      await writeFile(staged, bytes, { flag: "wx" });
+      await rename(staged, path);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+    return { path, ...dimensions, ...(!extname(path) ? { format: location.extension } : {}) };
   }
 
   for (let index = location.index; ; index++) {
@@ -173,14 +226,14 @@ async function writeLocalArtifact(location, bytes) {
       await file.close();
       if (!complete) await unlink(path);
     }
-    return { path };
+    return { path, ...dimensions };
   }
 }
 
 async function downloadArtifact({ kind, url, fetchImpl }) {
   let response;
   try {
-    response = await fetchImpl(url, { headers: CLI_REQUEST_HEADERS });
+    response = await fetchImpl(url, { method: "GET", headers: CLI_REQUEST_HEADERS });
   } catch (cause) {
     if (cause.code !== "network_error") throw cause;
     // "fetch failed" alone reads as if nothing was generated, and invites a second paid try.
@@ -198,20 +251,13 @@ async function downloadArtifact({ kind, url, fetchImpl }) {
   }
   const mime = response.headers?.get?.("content-type")?.split(";", 1)[0].trim().toLowerCase();
   const bytes = Buffer.from(await response.arrayBuffer());
-  if (kind === "image" && invalidImageDownload(bytes, mime)) {
+  if (kind === "image" && invalidMediaDownload(bytes, mime)) {
     throw responseError(response, undefined, {
       message: "The download returned no usable image.",
       code: "artifact_download_failed",
     });
   }
   return { bytes, mime };
-}
-
-function invalidImageDownload(bytes, mime) {
-  if (!bytes.length || mime === "text/html" || mime === "application/xhtml+xml" || /[+/]json$/.test(mime)) return true;
-  // A CDN can return an error page with HTTP 200 and the original image MIME type.
-  const prefix = bytes.toString("utf8", 0, 256).trimStart();
-  return /^(?:\{|\[|<!doctype\s+html\b|<(?:html|head|body|error)\b)/i.test(prefix);
 }
 
 const BLOCKED_IMAGE_REASONS = new Set([
@@ -272,13 +318,7 @@ function imageArtifact(item) {
   if (!data) return undefined;
   const head = Buffer.from(data.slice(0, 24), "base64");
   if (!head.length) return undefined;
-  let format = MIME_EXTENSIONS[mime];
-  if (!format) {
-    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) format = "jpg";
-    else if (data.startsWith("iVBORw0KGgo")) format = "png";
-    else if (head.toString("ascii", 0, 3) === "GIF") format = "gif";
-    else if (head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WEBP") format = "webp";
-  }
+  const format = imageExtension(head) ?? MIME_EXTENSIONS[mime];
   if (!format && !mime && !encodedImage) return undefined;
   return { b64_json: data, extension: format };
 }
@@ -334,7 +374,7 @@ function artifactPath({ kind, outDir, output, index, extension }) {
 
 async function nextArtifactIndex({ kind, outDir, format }) {
   const extension = artifactExtension({ kind, format });
-  const suffix = kind === "image" ? "[^.]+" : escapeRegExp(extension);
+  const suffix = ["image", "text"].includes(kind) ? "[^.]+" : escapeRegExp(extension);
   const pattern = new RegExp(`^${escapeRegExp(kind)}-(\\d+)\\.${suffix}$`);
   let max = 0;
   try {

@@ -3,6 +3,7 @@ import { decisionBody, isJev } from "./decisions.js";
 const TEXT_PROTOCOLS = new Set(["auto", "openai", "anthropic", "gemini"]);
 const ANTHROPIC_ONLY_MODELS = new Set(["glm-5.4", "glm-5.3-flashx"]);
 const GEMINI_ONLY_MODELS = new Set(["gemini-3.8-flash"]);
+const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
 export class TextResponseError extends Error {
   constructor(message, code, details = {}) {
@@ -35,11 +36,14 @@ export function resolveTextProtocol(model, protocol = "auto") {
 export function buildTextRequest(options = {}) {
   const model = nonEmpty(options.model ?? "gpt-5.5", "model");
   const protocol = resolveTextProtocol(model, options.protocol);
+  const nativeControls = protocolControls(options, protocol);
   if (protocol === "decisions") {
     return { protocol, path: "/api/alpha/decisions", headers: {}, body: decisionBody(options) };
   }
   const prompt = nonEmpty(options.prompt, "prompt");
-  const maxTokens = positiveInteger(options.max_tokens ?? options.maxTokens, "max tokens");
+  const maxTokens = positiveInteger(options.max_tokens ?? options.maxTokens, "max_tokens");
+  const system = options.system === undefined ? undefined : nonEmpty(options.system, "system");
+  const controls = { ...nativeControls, ...samplingControls(options, protocol) };
 
   if (protocol === "anthropic") {
     return {
@@ -49,18 +53,22 @@ export function buildTextRequest(options = {}) {
       body: {
         model,
         max_tokens: maxTokens ?? 1024,
+        ...(system ? { system } : {}),
         messages: [{ role: "user", content: prompt }],
+        ...controls,
       },
     };
   }
   if (protocol === "gemini") {
+    if (maxTokens !== undefined) controls.maxOutputTokens = maxTokens;
     return {
       protocol,
       path: `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       headers: {},
       body: {
+        ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        ...(maxTokens === undefined ? {} : { generationConfig: { maxOutputTokens: maxTokens } }),
+        ...(Object.keys(controls).length ? { generationConfig: controls } : {}),
       },
     };
   }
@@ -70,10 +78,87 @@ export function buildTextRequest(options = {}) {
     headers: {},
     body: {
       model,
-      messages: [{ role: "user", content: prompt }],
+      messages: [
+        ...(system ? [{ role: "system", content: system }] : []),
+        { role: "user", content: prompt },
+      ],
       ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
+      ...controls,
     },
   };
+}
+
+function protocolControls(options, protocol) {
+  const {
+    seed,
+    reasoning_effort: effort = options.reasoningEffort,
+    max_completion_tokens: completion = options.maxCompletionTokens,
+  } = options;
+  const controls = {};
+  const unsupported = (flag) => new TextResponseError(`--${flag} is unsupported for ${protocol}.`, "unsupported_text_option");
+  if (seed !== undefined) {
+    if (protocol !== "openai" && protocol !== "gemini") throw unsupported("seed");
+    const value = integerValue(seed);
+    if (!Number.isSafeInteger(value)) {
+      throw new TextResponseError("Use a safe integer for --seed.", "invalid_seed");
+    }
+    controls.seed = value;
+  }
+  if (effort !== undefined) {
+    if (protocol !== "openai") throw unsupported("reasoning-effort");
+    if (!REASONING_EFFORTS.includes(effort)) {
+      throw new TextResponseError(`Use one of ${REASONING_EFFORTS.join(", ")} for --reasoning-effort.`, "invalid_reasoning_effort");
+    }
+    controls.reasoning_effort = effort;
+  }
+  if (completion !== undefined) {
+    if (protocol !== "openai") throw unsupported("max-completion-tokens");
+    if (options.max_tokens !== undefined || options.maxTokens !== undefined) {
+      throw new TextResponseError("Use either --max-tokens or --max-completion-tokens.", "conflicting_token_limits");
+    }
+    controls.max_completion_tokens = positiveInteger(completion, "max_completion_tokens");
+  }
+  return controls;
+}
+
+function samplingControls(options, protocol) {
+  const { temperature, top_p: topP = options.topP, stop } = options;
+  const controls = {};
+  if (protocol === "anthropic" && temperature !== undefined && topP !== undefined) {
+    throw new TextResponseError("Use either --temperature or --top-p with Anthropic.", "conflicting_sampling_options");
+  }
+  if (temperature !== undefined) {
+    controls.temperature = samplingValue(temperature, "temperature", protocol === "anthropic" ? 1 : 2);
+  }
+  if (topP !== undefined) {
+    controls[protocol === "gemini" ? "topP" : "top_p"] = samplingValue(topP, "top-p", 1);
+  }
+  if (stop !== undefined) {
+    const sequences = Array.isArray(stop) ? stop : [stop];
+    // Whitespace and line breaks can be intentional delimiters.
+    if (!sequences.length || sequences.some((item) => typeof item !== "string" || !item.length)) {
+      throw new TextResponseError("Use a non-empty string for each --stop.", "invalid_stop");
+    }
+    const limit = { openai: 4, gemini: 5 }[protocol];
+    if (limit && sequences.length > limit) {
+      throw new TextResponseError(`Repeat --stop at most ${limit} times for ${protocol}.`, "invalid_stop");
+    }
+    const field = { openai: "stop", anthropic: "stop_sequences", gemini: "stopSequences" }[protocol];
+    // The Messages bridge converts a single stop sequence to a scalar.
+    // GLM requires an array. Repeating the same boundary preserves its meaning.
+    const glm = protocol === "anthropic" && ANTHROPIC_ONLY_MODELS.has(String(options.model).trim().toLowerCase());
+    controls[field] = glm && sequences.length === 1 ? [sequences[0], sequences[0]] : sequences;
+  }
+  return controls;
+}
+
+function samplingValue(value, flag, max) {
+  const number = typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)
+    ? Number(value) : value;
+  if (!Number.isFinite(number) || number < 0 || number > max) {
+    throw new TextResponseError(`Use a number from 0 to ${max} for --${flag}.`, `invalid_${flag.replace("-", "_")}`);
+  }
+  return number;
 }
 
 export function extractTextResponse(response, protocol = "auto") {
@@ -159,11 +244,15 @@ function nonEmpty(value, name) {
   return value;
 }
 
+function integerValue(value) {
+  return typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : value;
+}
+
 function positiveInteger(value, name) {
   if (value === undefined) return undefined;
-  const number = Number(value);
-  if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(number) || number < 1) {
-    throw new TextResponseError(`Invalid ${name}: expected a positive integer.`, "invalid_max_tokens");
+  const number = integerValue(value);
+  if (!Number.isSafeInteger(number) || number < 1) {
+    throw new TextResponseError(`Use a positive integer for --${name.replaceAll("_", "-")}.`, `invalid_${name}`);
   }
   return number;
 }

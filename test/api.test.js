@@ -12,6 +12,7 @@ import {
   getModels,
   getStatus,
   planImageRequest,
+  planAudioRequest,
   planAudioMusicRequest,
   planTextRequest,
   planAudioSfxRequest,
@@ -673,6 +674,24 @@ test("builds text generation request for gpt-5.5", async () => {
     model: "gpt-5.5",
     messages: [{ role: "user", content: "write headline" }],
   });
+});
+
+test("rejects empty audio, HTTP 200 error pages and malformed numeric controls", async () => {
+  for (const [body, type] of [["", "audio/mpeg"], ["{}", "application/problem+json"],
+    ["<html>error</html>", "audio/mpeg"], ["<error>no audio</error>", "text/xml"]]) {
+    await assert.rejects(generateAudio({
+      apiKey: "test", prompt: "test", fetch: async () => new Response(body, { headers: { "Content-Type": type } }),
+    }), { code: "artifact_download_failed" });
+  }
+  for (const value of ["1x", "-1", "1.1", "NaN", ""]) {
+    for (const field of ["stability", "similarity_boost", "style"]) {
+      assert.throws(() => planAudioRequest({ prompt: "voice", [field]: value }), /from 0 to 1/);
+    }
+    assert.throws(() => planAudioMusicRequest({ prompt: "sound", music_length_ms: value }), /--music-length-ms/);
+  }
+  for (const value of ["3x", "-1", "0", "NaN"]) {
+    assert.throws(() => planAudioSfxRequest({ prompt: "tap", duration: value }), /--duration/);
+  }
 });
 
 test("builds audio generation request", async () => {

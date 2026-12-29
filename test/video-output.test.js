@@ -66,7 +66,7 @@ test("all video models use MP4 by default, with file choices kept out of unsuppo
 
 test("a filename conflict is rejected before uploads, source processing or generation", async () => {
   for (const args of [
-    ["generate", "--prompt", "clip", "--file", "photo.png", "-o", "clip.mov"],
+    ["generate", "--prompt", "clip", "--file", "photo.png", "--output-format", "mp4", "-o", "clip.mov"],
     ["generate", "--prompt", "clip", "--output-format", "mov", "-o", "clip.mp4"],
     ["copy", "--source", "clip.mp4", "-o", "clip.avi"],
     ["download", "job", "--output-format", "mp4", "-o", "clip.mov"],

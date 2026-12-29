@@ -116,6 +116,36 @@ Create a key at [console.flatkey.ai/keys](https://console.flatkey.ai/keys), then
 
 For live image and video generation, the CLI selects a model from your account's catalog that supports the requested options. Pass `--model` to use a specific model ID and skip the catalog lookup.
 
+### Files and JSON results
+
+Use `--prompt` for a short instruction or `--prompt-file brief.txt` for a UTF-8 file. Use `-o` (or `--output`) to name a file and `--out` to choose a directory. Choose one destination per command. Directory output uses numbered names such as `text-01.md`, `image-01.jpg` and `video-01.mp4`. Additional files from one named export use a suffix such as `cover-02.png`.
+
+```bash
+flatkey text generate --prompt "Write a short product description" --output-format md --out ./results --json
+flatkey image generate --prompt "A ceramic bowl on a table" --output-format png --out ./results --json
+flatkey video generate --prompt "Slow pan across a tabletop" --output-format mp4 --out ./results --json
+```
+
+| Command | Local formats | Without a destination |
+| --- | --- | --- |
+| `text generate` | `txt`, `md`, `json` | Prints the answer. A JSON file contains a `text` field. |
+| `text decide` | `json` | Prints the answers object. |
+| `image generate` | `png`, `jpeg`, `webp`, GPT Image 2.6 `gif` | Preserves a remote link when available. Inline images and explicit format requests are saved under `flatkey-output`. |
+| `video generate`, `copy`, `download` | `mp4`, `mov`, `original` | Saves under `flatkey-output`. |
+| `audio video-to-music`, `download` | `mp3`, `m4a`, `wav` | Saves under `flatkey-output`. |
+
+`--output-format` controls the file. When omitted, the CLI uses a recognized filename extension such as `.md`, `.jpg` or `.mov`. For `video download --last-frame`, choose PNG, JPEG or WebP.
+
+`--json` writes a single result object to stdout. Generation and task results include `kind`, `model`, `status`, `state`, `artifacts`, `output` and `outputFormat`. Read `state` for a common value (`pending`, `completed`, `failed` or `unknown`) and `status` for task-specific detail. Each artifact has a `path` or `url`. The first local path is also in `output`. The path and format are `null` when unavailable. Text and decisions retain `text` or `answers`.
+
+For example, a text command with `--out ./results --json` returns these fields alongside the provider response.
+
+```json
+{"kind":"text","model":"gpt-5.5","status":"completed","state":"completed","text":"Hello","artifacts":[{"path":"results/text-01.txt"}],"output":"results/text-01.txt","outputFormat":"txt"}
+```
+
+Asynchronous tasks include a `taskId`. A pending result has an empty `artifacts` list. Use `--no-wait` to return on acceptance or set `--wait-timeout 600 --poll-interval 5` in whole seconds to control automatic polling for video and soundtrack jobs. Resume with the same ID if a download fails.
+
 ### Generate Image
 
 ```bash
@@ -130,11 +160,15 @@ Pass a local reference with `--file` or a remote reference with `--image-url`. W
 | Image model | Endpoint with references | Reference format |
 | --- | --- | --- |
 | GPT Image | `/v1/images/edits` | `images[].image_url` |
-| Gemini image (including Nano Banana) | `/v1beta/models/{model}:generateContent` | `fileData` parts with the URL and MIME type. `gemini-3.1-flash-image` answers with a JPEG, so name the file `.jpg`. |
-| Seedream | `/v1/images/generations` | An `image` array of URLs. The default output is a JPEG. With `-o` it comes inside the answer, without `-o` you get a link to the provider's storage. Seedream 5 supports `--output-format png` or `jpeg`. The "AI-generated" mark in the corner is off; `--watermark true` turns it on. |
+| Gemini image (including Nano Banana) | `/v1beta/models/{model}:generateContent` | `fileData` parts with the URL and MIME type. |
+| Seedream | `/v1/images/generations` | An `image` array of URLs. With `-o` or `--out`, the default response includes the image bytes. Seedream 5 supports native PNG and JPEG. Use `--watermark true` for a visible mark. |
 | Grok Imagine | `/v1/images/edits` | One `image` object or an `images` array. Native xAI accepts up to five references. The subscription channel accepts three. |
 
 `grok-2-image-1212` generates images from text. For Grok edits, choose an Imagine model. To set `--quality`, use `grok-imagine-image-2.0` with `low`, `medium`, or `auto`.
+
+On Gemini and Grok Imagine, use `--ratio 16:9` (alias `--aspect`) with a supported resolution such as `--size 1K`. Gemini 2.5 Flash Image accepts an aspect ratio alone. GPT Image, Seedream and Grok support `--response-format url` or `b64_json` for API transport. Use `--output-compression 85` for a GPT Image JPEG or WebP.
+
+The CLI detects the returned format from the bytes. If the requested still format differs, it uses FFmpeg locally. When conversion fails, the CLI preserves the original with a new name and reports `error.originalPath`. Saved images include `width` and `height` when available. If a model returns different dimensions from an explicit `WIDTHxHEIGHT` request, the CLI reports a warning and preserves the full frame.
 
 If Gemini blocks the request or returns no image, the CLI exits with a nonzero status. With `--json`, stderr includes `error.code` (`image_generation_blocked` or `image_no_output`).
 
@@ -319,6 +353,8 @@ Use the returned `taskId` for both commands. Omit `--no-wait` to poll and downlo
 
 `--protocol auto` selects Anthropic Messages for `glm-5.4` and `glm-5.3-flashx`, Gemini for `gemini-3.8-flash`, and Chat Completions for other chat models. Set `--protocol anthropic`, `gemini` or `openai` to override this choice. `--max-tokens` sets the output limit. Messages defaults to 1024.
 
+Use `--system` for instructions and repeat `--stop` for multiple stop sequences. `--temperature` accepts 0–2 and `--top-p` accepts 0–1. For Anthropic, choose one and keep temperature at or below 1. OpenAI and Gemini accept `--seed`. OpenAI also accepts `--reasoning-effort` and `--max-completion-tokens`. Choose one token limit. Models can restrict or ignore sampling options. Use `--dry-run --json` to inspect the native request.
+
 ```bash
 flatkey text generate \
   --prompt "write 5 sharp headlines for a creator tool launch" \
@@ -343,11 +379,12 @@ flatkey text decide --state '{"color":"blue"}' \
 flatkey credits --json
 flatkey status --json
 flatkey models --json
+flatkey models --capabilities --json
 flatkey models --type video --capabilities --pricing --json
 flatkey help --ai
 ```
 
-`models --json` shows `cliSupported` for known CLI adapters, `protocol` for text and `command` for Sonilo and Jev. Video entries requested with `--capabilities` also include supported actions, inputs, resolutions, and options. `models --pricing` adds public PLG unit rates in USD. The JSON includes `pricingGroup: "plg"` and a `pricing` entry for each model (`null` when no public rate is listed). The actual charge depends on your account and usage.
+`models --json` shows `cliSupported` for known CLI adapters, `protocol` for text and `command` for Sonilo and Jev. Add `--capabilities` to list CLI options and output formats for each model. Video entries include actions, inputs, durations and resolutions. `models --pricing` adds public PLG unit rates in USD. The JSON includes `pricingGroup: "plg"` and a `pricing` entry for each model (`null` when no public rate is listed). The actual charge depends on your account and usage.
 
 ## Models
 

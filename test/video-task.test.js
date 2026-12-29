@@ -234,7 +234,9 @@ test("--no-wait returns the accepted video generate or copy task without polling
     const result = await f.run(action, "--model", "seedance2", "--no-wait", ...args);
     assert.equal(result.taskId, id);
     assert.equal(result.status, "queued");
-    assert.equal(result.artifacts, undefined);
+    assert.equal(result.state, "pending");
+    assert.deepEqual(result.artifacts, []);
+    assert.equal(result.output, null);
     assert.deepEqual(result.downloadArgs, ["video", "download", "--task-id", id, "--base-url", router,
       ...(action === "generate" ? ["--output", output] : ["--out", f.dir])]);
     assert.equal(result.downloadArgs.includes("fixture"), false);

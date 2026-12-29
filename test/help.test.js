@@ -34,6 +34,25 @@ test("human help lists core commands", () => {
   assert.match(help, /text generate/);
 });
 
+test("help describes shared output flags and the parameter families", () => {
+  for (const [group, action] of [["text", "generate"], ["text", "decide"], ["image", "generate"],
+    ["video", "generate"], ["video", "copy"], ["audio", "video-to-music"]]) {
+    const help = getCommandHelp(group, action);
+    for (const flag of ["--prompt-file", "--out ", "--output-format", "--json"]) assert.ok(help.includes(flag), flag);
+    if (group === "video" || group === "audio") {
+      assert.match(help, /--poll-interval/);
+      assert.match(help, /--wait-timeout/);
+    }
+  }
+  for (const flag of ["--system", "--temperature", "--top-p", "--stop", "--seed", "--reasoning-effort", "--max-completion-tokens"]) {
+    assert.ok(getCommandHelp("text", "generate").includes(flag));
+  }
+  for (const flag of ["--ratio", "--response-format", "--output-compression"]) {
+    assert.ok(getCommandHelp("image", "generate").includes(flag));
+  }
+  assert.match(getAiHelp(), /artifacts, output and outputFormat/);
+});
+
 test("command help covers each command and action", () => {
   for (const topic of [
     "onboard",

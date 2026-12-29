@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   FlatkeyError,
   fetchWithRetry,
+  invalidMediaDownload,
   planRequest,
   redactRequest,
   requestJsonFromPlan,
@@ -12,6 +13,7 @@ import {
 } from "./api.js";
 import { persistArtifacts } from "./artifacts.js";
 import { SONILO_MODEL } from "./models.js";
+import { taskState } from "./output.js";
 
 export { SONILO_MODEL };
 const OUTPUT_FORMATS = ["mp3", "m4a", "wav"];
@@ -26,7 +28,8 @@ export async function runSonilo(action, options = {}) {
 
   // Validate before submission. Node coerces timers above 2^31 - 1 ms to 1 ms.
   const timeoutMs = options.no_wait ? undefined : integerInRange(
-    options.env?.FLATKEY_AUDIO_WAIT_TIMEOUT_MS ?? 10 * 60_000, 1, 2_147_483_647, "audio wait timeout");
+    options.wait_timeout ? Number(options.wait_timeout) * 1000 : options.env?.FLATKEY_AUDIO_WAIT_TIMEOUT_MS ?? 10 * 60_000,
+    1, 2_147_483_647, "audio wait timeout");
   const planned = await planSoniloSubmit(options);
   if (options.dry_run) {
     return {
@@ -115,11 +118,7 @@ export function normalizeTask(response, fallbackTaskId) {
   const taskId = text(item?.task_id ?? item?.id ?? fallbackTaskId);
   if (!taskId) throw invalidResponse("missing task ID");
   if (!validTaskId(taskId) || (fallbackTaskId && taskId !== fallbackTaskId)) throw invalidResponse("unexpected task ID");
-  const rawStatus = text(item?.status)?.toLowerCase();
-  const status = ["succeeded", "completed", "success"].includes(rawStatus) ? "succeeded"
-    : ["failed", "failure", "cancelled", "canceled"].includes(rawStatus) ? "failed"
-      : ["queued", "pending", "processing", "running", "in_progress"].includes(rawStatus) ? "processing"
-        : undefined;
+  const status = { completed: "succeeded", failed: "failed", pending: "processing" }[taskState(text(item?.status))];
   if (!status) throw invalidResponse("unknown task status");
   const audio = Array.isArray(item.audio) ? item.audio.map((entry, variant) => {
     const value = object(entry) ?? {};
@@ -180,7 +179,8 @@ async function waitForTask(options, taskId, timeoutMs) {
       if (controller.signal.aborted || Date.now() >= deadline) break;
       failTask(task);
       if (task.status === "succeeded") return task;
-      const delay = Math.min(2_000, deadline - Date.now());
+      const interval = options.poll_interval ? Number(options.poll_interval) * 1000 : 2_000;
+      const delay = Math.min(interval, deadline - Date.now());
       if (delay > 0) await (options.sleep ? options.sleep(delay) : sleep(delay, undefined, { signal: controller.signal }));
     }
   } catch (error) {
@@ -233,7 +233,7 @@ async function saveVariants(options, task) {
       }
       const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
       const bytes = Buffer.from(await response.arrayBuffer());
-      if (!bytes.length || mime === "text/html" || mime?.includes("json")) {
+      if (invalidMediaDownload(bytes, mime)) {
         throw new FlatkeyError("The soundtrack download returned no audio.", { code: "artifact_download_failed" });
       }
       const actual = audioFormat(mime) ?? audioFormat(task.audio?.[variant]?.contentType);

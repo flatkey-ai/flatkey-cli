@@ -1,4 +1,4 @@
-import { isLegacyVideoModel, VIDEO_MODELS, videoProfile } from "./video/catalog.js";
+import { isLegacyVideoModel, VIDEO_MODELS, videoCapabilities, videoProfile } from "./video/catalog.js";
 import { resolveTextProtocol } from "./text.js";
 
 export const SONILO_MODEL = "sonilo-video-to-music";
@@ -48,6 +48,57 @@ function cliSupport({ id, supported_endpoint_types: endpoints }, kind) {
     return { protocol, ...(endpoints?.length ? { cliSupported: endpoints.includes(protocol) } : {}) };
   }
   return {};
+}
+
+export function modelCapabilities({ type, id, protocol, cliSupported }) {
+  if (cliSupported === false) return null;
+  const common = ["--prompt", "--prompt-file", "--output", "--out", "--output-format", "--json", "--dry-run"];
+  if (type === "video") {
+    const spec = videoCapabilities(id);
+    if (!spec) return null;
+    return {
+      ...spec, command: "video generate", outputFormats: ["mp4", "mov", "original"],
+      options: [...new Set([...common, "--action", "--duration", "--resolution", "--no-wait", "--wait-timeout", "--poll-interval", ...spec.options])],
+    };
+  }
+  if (type === "text") {
+    if (protocol === "decisions") {
+      return { command: "text decide", outputFormats: ["json"], options: [...common, "--state", "--questions"] };
+    }
+    return {
+      command: "text generate", outputFormats: ["txt", "md", "json"],
+      options: [...common, "--protocol", "--system", "--max-tokens", "--temperature", "--top-p", "--stop",
+        ...(protocol !== "anthropic" ? ["--seed"] : []),
+        ...(protocol === "openai" ? ["--max-completion-tokens", "--reasoning-effort"] : [])],
+    };
+  }
+  if (type === "image" && imageModelFamily(id)) {
+    const family = imageModelFamily(id);
+    const name = id.toLowerCase().split("/").at(-1);
+    const imagine = name.startsWith("grok-imagine-image");
+    const options = [...common];
+    const outputFormats = ["png", "jpeg", "webp"];
+    if (family !== "grok" || imagine) options.push("--file", "--image", "--image-url", "--size");
+    if (family !== "gemini") options.push("--response-format");
+    if (family === "gemini" || imagine) options.push("--ratio", "--aspect");
+    if (family === "seedream") options.push("--watermark");
+    if (family === "gpt" || family === "grok") options.push("--n");
+    if (family === "gpt" || name === "grok-imagine-image-2.0") options.push("--quality");
+    if (family === "gpt") options.push("--output-compression");
+    if (/^gpt-image-2\.6(?:$|-)/.test(name)) {
+      outputFormats.push("gif");
+      options.push("--frame-count", "--frame-duration-ms", "--complexity");
+    }
+    return { command: "image generate", outputFormats, options };
+  }
+  if (type === "audio" && id === SONILO_MODEL) {
+    return {
+      command: "audio video-to-music", outputFormats: ["mp3", "m4a", "wav"],
+      options: [...common, "--file", "--video-url", "--duration", "--variants", "--segments", "--preserve-speech",
+        "--ducking", "--no-wait", "--wait-timeout", "--poll-interval"],
+    };
+  }
+  return null;
 }
 
 export function mediaModelCandidates(response, kind, options) {

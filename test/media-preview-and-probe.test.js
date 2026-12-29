@@ -74,7 +74,14 @@ function generateWithReference(out, fetch) {
     "image", "generate", "--model", "gemini-2.5-flash-image", "--prompt", "poster",
     "--api-key", "test-key", "--base-url", "https://router.test", "--out", out,
     "--image-url", signedUrl, "--json",
-  ]), { ...isolated, fetch });
+  ]), { ...isolated, fetch: (url, init) => {
+    if (url.startsWith("https://objects.test/result.")) {
+      assert.equal(init.method, "GET");
+      assert.equal(new Headers(init.headers).get("authorization"), null);
+      return new Response("image", { headers: { "content-type": "image/jpeg" } });
+    }
+    return fetch(url, init);
+  } });
 }
 
 test("a supported HEAD response goes straight to image generation", async (t) => {

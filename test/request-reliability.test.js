@@ -87,8 +87,13 @@ test("omitting the model selects a routable model available to the account befor
     "image", "generate", "--base-url", "https://router.test", "--console-url", "https://console.test",
     "--api-key", "fixture", "--prompt", "fixture", "--out", outDir, "--json",
   ]), {
-    fetch: async (url) => {
+    fetch: async (url, init) => {
       paths.push(url);
+      if (url === "https://cdn.test/result.png") {
+        assert.equal(init.method, "GET");
+        assert.equal(new Headers(init.headers).get("authorization"), null);
+        return new Response("image", { headers: { "content-type": "image/png" } });
+      }
       if (url === "https://router.test/v1/available_models") {
         return Response.json({ data: [{ id: "unknown-image", type: "image" }, { id: "gpt-image-2", type: "image" }] });
       }
@@ -96,9 +101,9 @@ test("omitting the model selects a routable model available to the account befor
       return Response.json({ data: [{ url: "https://cdn.test/result.png" }] });
     },
   });
-  assert.equal(paths.length, 2);
+  assert.equal(paths.length, 3);
   assert.equal(result.model, "gpt-image-2");
-  assert.equal(result.artifacts[0].url, "https://cdn.test/result.png");
+  assert.equal(result.artifacts[0].path, join(outDir, "image-01.png"));
 });
 
 test("an offline preview selects an example compatible with the requested format", async () => {
@@ -143,6 +148,7 @@ test("an offline preview names the model that a live request takes from the acco
           return Response.json({ data: list });
         }
         if (url === frame) return new Response("", { headers: { "content-type": "image/png" } });
+        if (url === "https://cdn.test/out.gif") return new Response("GIF89a", { headers: { "content-type": "image/gif" } });
         submitted = JSON.parse(init.body).model;
         return Response.json(group === "image" ? { data: [{ url: "https://cdn.test/out.gif" }] } : { id: "task_1", status: "queued" });
       },

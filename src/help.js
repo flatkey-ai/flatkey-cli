@@ -12,12 +12,18 @@ JSON mode:
 - stdout contains only JSON.
 - stderr contains JSON errors on failure.
 - ASCII animation and human logs are disabled.
+- Generation and task results share kind, model, status, state, artifacts, output and outputFormat.
+- Check state for pending, completed, failed or unknown. Keep taskId to resume downloads.
+- Read each artifacts entry as a path or url. For saved files, output is the first path.
+- Use --out <directory> for automatic filenames or -o <file> for a named file.
+- Use --prompt-file <path> to read a UTF-8 prompt. Use --dry-run to review the request first.
 
 Commands:
 - flatkey image generate --prompt "<prompt>" --json [--model <model>] [--file <path>] [--image-url <url>] [--output image.png]
 - flatkey image generate --model gemini-nano-banana-3 --prompt "<prompt>" --size 16:9 --json
 - flatkey image generate --prompt "<prompt>" --json --model gpt-image-2.6-flare --output-format gif [--frame-count 9] [--frame-duration-ms 200] [--quality high] [--complexity low] [--output loop.gif]
 - flatkey models --type video --capabilities --json
+- flatkey models --capabilities --json
 - flatkey video generate --model kling-4.5-preview --prompt "<prompt>" --prompt-mode director --duration 8 --json
 - flatkey video generate --prompt "<prompt>" --json [--model seedance-2.0] [--file <path>] [--image-url <url>] [--video-url <url>] [--audio-url <url>] [--ratio 16:9] [--resolution 720p] [--no-wait] [--output video.mp4]
 - flatkey video generate --model seedance-2.5 --action edit --file input.mp4 --prompt "<instruction>" --json
@@ -36,6 +42,7 @@ Commands:
 - flatkey audio download <task-id> [--variant 0] --json
 - flatkey audio voices --json
 - flatkey text generate --prompt "<prompt>" --json [--model gpt-5.5] [--protocol auto|openai|anthropic|gemini] [--max-tokens 1024] [--output text.txt]
+- flatkey text generate --prompt-file brief.txt --system "Write one paragraph" --out results --output-format md --json
 - flatkey text decide --state "<text or JSON>" --prompt "<yes/no question>" --json
 - flatkey credits --json
 - flatkey status --json
@@ -106,6 +113,9 @@ Global options:
   --image-url <url>               Add remote image input, repeatable
   --video-url <url>               Add remote video input, repeatable
   --output, -o <file>             Write generated output to a local file
+  --out <directory>              Save all files with automatic numbering
+  --prompt-file <path>           Read a UTF-8 prompt instead of --prompt
+  --output-format <format>       Choose a local text, image, video or soundtrack format
   --dry-run                      Preview a media request offline
   --verbose                      Print request/response logs to stderr
   --base-url <url>               Override Flatkey router URL
@@ -121,7 +131,7 @@ Video options:
   --no-wait                      Return the task ID on acceptance
   --return-last-frame            Request a downloadable final frame
 
-Run flatkey models --type video --capabilities for available actions and inputs.
+Run flatkey models --capabilities for formats and options. Add --type video for video inputs and actions.
 
 Image options (gpt image models):
   --size <size>                   Image size, e.g. 1024x1024
@@ -247,9 +257,13 @@ Options:
   --model <model>                Account model id for GPT Image, Gemini, Seedream, or Grok
                                  Includes gemini-nano-banana-3 for generation and editing
   --size <size>                  Model-specific image size or resolution
+  --ratio, --aspect <ratio>      Gemini or Grok Imagine aspect ratio, e.g. 16:9
   --quality <quality>             Image quality for supported models
   --n <count>                    Number of images for supported models
-  --output-format <format>        png, jpeg, webp or gif for GPT Image. Seedream 5 accepts png or jpeg
+  --response-format <value>      url or b64_json for GPT Image, Seedream and Grok
+  --output-format <format>       png, jpeg (jpg), webp or GPT Image 2.6 gif
+  --output-compression <0..100>  GPT Image JPEG or WebP compression
+                                 FFmpeg converts still images when the returned format differs
   --frame-count <count>           2 to 16 frames with --output-format gif on GPT Image 2.6
   --frame-duration-ms <ms>        20 to 2000 milliseconds per GIF frame on GPT Image 2.6
   --complexity <level>            Animation complexity, e.g. low; gpt image models only
@@ -263,7 +277,8 @@ Options:
 Options:
   --type <type>                  Filter: image, video, audio, or text
   --pricing                      Show published PLG rates in USD
-  --capabilities                 Show video actions, durations, resolutions, inputs and options
+  --capabilities                 Show CLI formats and parameters for each model
+                                 Includes video actions, durations, resolutions and inputs
   --json                         Print machine-readable JSON`,
   login: `Usage: flatkey login [options]
 
@@ -298,6 +313,7 @@ Use flatkey text generate --help or flatkey text decide --help for options.`,
   --state <value>                Text, JSON object or list to evaluate
   --prompt <question>            One yes/no question. Read the probability in answers.answer.noul
   --questions <json>             Named questions with type noul, choice or score and instructions
+  --output-format json           Save the answers object
   --output, -o <file>            Write the answers object as JSON
   --dry-run                      Preview the decisions request offline
   --json                         Include model, answers and usage
@@ -315,8 +331,19 @@ Options:
   --model <model>                Model id, default gpt-5.5
   --protocol <name>              auto (default), openai, anthropic or gemini
   --max-tokens <count>           Positive integer. Messages defaults to 1024
+  --max-completion-tokens <n>    OpenAI completion budget, exclusive with --max-tokens
+  --system <text>                System instructions
+  --temperature <value>          0 to 2, or 0 to 1 for Anthropic
+  --top-p <value>                0 to 1. Choose this or temperature for Anthropic
+  --stop <text>                  Stop sequence, repeatable
+  --seed <integer>               OpenAI or Gemini random seed
+  --reasoning-effort <value>     OpenAI none, minimal, low, medium, high or xhigh
+  --output-format <format>       txt (default), md or json with a text field
   --output, -o <file>             Write text file
-  --json                         Print machine-readable JSON`,
+  --json                         Print machine-readable JSON
+
+Use flatkey models --type text --capabilities to inspect CLI parameters.
+Individual models can restrict sampling and reasoning options.`,
   version: `Usage: flatkey version [options]
 
 Aliases:
@@ -411,12 +438,13 @@ Examples:
   "video status": `Usage: flatkey video status <task-id> [--json]
 
 Use --task-id <id> or supply the ID after status. This queries the existing task once.`,
-  "video download": `Usage: flatkey video download <task-id> [--output-format <format> | --last-frame] [-o <file>] [--json]
+  "video download": `Usage: flatkey video download <task-id> [--output-format <format>] [--last-frame] [-o <file>] [--json]
 
 Use --task-id <id> or supply the ID after download. The command checks the task state and saves the completed video.
 The default is MP4 with H.264 video and AAC audio when present. Conversion uses ffmpeg and ffprobe.
 Use --output-format original to preserve the source or --output-format mov for QuickTime.
-Use --last-frame to save the image requested with --return-last-frame at generation time.`,
+Use --last-frame to save the image requested with --return-last-frame at generation time.
+For a frame, choose --output-format png, jpeg or webp. A .mov video filename selects QuickTime.`,
 };
 
 export function getCommandHelp(group, action) {
@@ -425,5 +453,16 @@ export function getCommandHelp(group, action) {
   if (!help) {
     throw new Error(`Unknown help topic: ${key}`);
   }
-  return help;
+  const additions = [];
+  if (["generate", "copy", "decide", "sfx", "music", "video-to-music"].includes(action)) {
+    additions.push("  --prompt-file <path>           Read a UTF-8 file instead of --prompt");
+  }
+  if (additions.length || action === "download") {
+    additions.push("  --out <directory>              Save numbered files instead of using -o <file>");
+  }
+  if (["video generate", "video copy", "audio video-to-music"].includes(key)) {
+    additions.push("  --wait-timeout <seconds>       Wait up to this many seconds (default 600)",
+      "  --poll-interval <seconds>      Seconds between task checks. Omit both flags with --no-wait");
+  }
+  return additions.length ? help + "\n\nInput and output options\n" + additions.join("\n") : help;
 }

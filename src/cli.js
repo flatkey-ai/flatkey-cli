@@ -1,12 +1,12 @@
 import { join } from "node:path";
-import { mediaModelCandidates, PREFERRED_MEDIA_MODELS, SONILO_MODEL } from "./models.js";
-import { videoCapabilities, videoRouteIssues, videoWarnings } from "./video/catalog.js";
-import { videoOutputFormat } from "./video/shared.js";
+import { imageModelFamily, mediaModelCandidates, modelCapabilities, PREFERRED_MEDIA_MODELS, SONILO_MODEL } from "./models.js";
+import { videoRouteIssues, videoWarnings } from "./video/catalog.js";
 import {
   DEFAULT_BASE_URL, DEFAULT_CONSOLE_URL, fetchVideoContent, fetchWithRetry, FlatkeyError, getModels, getResponseMetadata, getVideo, planVideoContentRequest,
   planVideoStatusRequest, redactRequest, requestJsonFromPlan, responseError,
 } from "./api.js";
-import { persistArtifacts } from "./artifacts.js";
+import { checkDestination, persistArtifacts, persistText } from "./artifacts.js";
+import { generationResult, outputFormat, taskState, validateOutput } from "./output.js";
 import { extractTextResponse, resolveTextProtocol } from "./text.js";
 import { decisionAnswers, isJev, JEV_MODEL } from "./decisions.js";
 
@@ -36,21 +36,22 @@ const GLOBAL_OPTIONS = new Set(["api_key", "base_url", "console_url", "dry_run",
 const REPEATABLE_OPTIONS = new Set(["image", "image_url", "video_url", "audio_url"]);
 const MEDIA_INPUT_OPTIONS = new Set(["file", ...REPEATABLE_OPTIONS, "first_frame", "first_frame_url", "last_frame", "last_frame_url"]);
 const COMMAND_OPTIONS = {
-  "audio generate": new Set(["model", "prompt", "similarity_boost", "stability", "style", "voice_id"]),
-  "audio music": new Set(["music_length_ms", "prompt"]),
+  "audio generate": new Set(["model", "prompt", "similarity_boost", "stability", "style", "voice_id", "output_format"]),
+  "audio music": new Set(["music_length_ms", "prompt", "output_format"]),
   "audio video-to-music": new Set([
     "model", "file", "video_url", "duration", "prompt", "output_format", "variants", "segments",
-    "preserve_speech", "ducking", "no_wait",
+    "preserve_speech", "ducking", "no_wait", "wait_timeout", "poll_interval",
   ]),
   "audio status": new Set(["task_id"]),
   "audio download": new Set(["task_id", "variant", "output_format"]),
-  "audio sfx": new Set(["duration", "prompt"]),
+  "audio sfx": new Set(["duration", "prompt", "output_format"]),
   "audio voices": new Set([]),
   "auth status": new Set([]),
   credits: new Set([]),
   help: new Set(["ai", "command"]),
   image: new Set([]),
-  "image generate": new Set(["complexity", "file", "frame_count", "frame_duration_ms", "image", "image_url", "model", "n", "output_format", "prompt", "quality", "size", "watermark"]),
+  "image generate": new Set(["aspect", "complexity", "file", "frame_count", "frame_duration_ms", "image", "image_url",
+    "model", "n", "output_compression", "output_format", "prompt", "quality", "ratio", "response_format", "size", "watermark"]),
   "image upload": new Set(["file"]),
   login: new Set(["console_url", "no_open", "open"]),
   logout: new Set([]),
@@ -58,16 +59,19 @@ const COMMAND_OPTIONS = {
   onboard: new Set(["api_key"]),
   status: new Set([]),
   text: new Set([]),
-  "text generate": new Set(["model", "prompt", "protocol", "max_tokens"]),
-  "text decide": new Set(["model", "prompt", "protocol", "state", "questions"]),
+  "text generate": new Set(["model", "prompt", "protocol", "max_tokens", "max_completion_tokens", "system",
+    "temperature", "top_p", "stop", "seed", "reasoning_effort", "output_format"]),
+  "text decide": new Set(["model", "prompt", "protocol", "state", "questions", "output_format"]),
   version: new Set([]),
   video: new Set([]),
   "video generate": new Set([
     ...MEDIA_INPUT_OPTIONS, "action", "allow_route_dependent", "aspect", "camera_fixed", "draft", "draft_task_id", "duration",
     "enhance_prompt", "fps", "generate_audio", "model", "no_wait", "output_format", "prompt", "prompt_mode", "ratio",
-    "resolution", "return_last_frame", "seed", "watermark",
+    "resolution", "return_last_frame", "seed", "watermark", "wait_timeout", "poll_interval",
   ]),
-  "video copy": new Set(["aspect", "depth_location", "depth_model", "depth_resolution", "duration", "fps", "frame_ratio", "generate_audio", "keep_depth", "model", "no_wait", "output_format", "prompt", "ratio", "resolution", "source"]),
+  "video copy": new Set(["aspect", "depth_location", "depth_model", "depth_resolution", "duration", "fps", "frame_ratio",
+    "generate_audio", "keep_depth", "model", "no_wait", "output_format", "prompt", "ratio", "resolution", "source",
+    "wait_timeout", "poll_interval"]),
   "video status": new Set(["task_id"]),
   "video download": new Set(["task_id", "last_frame", "output_format"]),
 };
@@ -143,6 +147,7 @@ function parseOptions(tokens, repeatableOptions = REPEATABLE_OPTIONS) {
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token === "-o") {
+      if (Object.hasOwn(options, "output")) throw new Error("Specify the output file once.");
       const output = tokens[index + 1];
       if (!output || output.startsWith("-")) {
         throw new Error("Missing value for -o.");
@@ -184,6 +189,7 @@ function parseOptions(tokens, repeatableOptions = REPEATABLE_OPTIONS) {
       value = value === "true";
     }
     if (name === "task_id" && Object.hasOwn(options, name)) throw new Error("Specify the task ID once.");
+    if (["output", "out"].includes(name) && Object.hasOwn(options, name)) throw new Error(`Specify --${name} once.`);
     if (repeatableOptions.has(name)) {
       options[name] = [...asArray(options[name]), value];
     } else {
@@ -204,6 +210,7 @@ function parseOptions(tokens, repeatableOptions = REPEATABLE_OPTIONS) {
 }
 
 function repeatableOptionsFor(group, action) {
+  if (group === "text" && action === "generate") return new Set(["stop"]);
   if (group === "image" && action === "generate") {
     return new Set([...REPEATABLE_OPTIONS, "file"]);
   }
@@ -238,6 +245,10 @@ function validateCommandOptions(command) {
     if (Array.isArray(command.options.video_url)) command.options.video_url = command.options.video_url[0];
   }
   const allowed = COMMAND_OPTIONS[key] ?? new Set();
+  const hasPrompt = allowed.has("prompt");
+  if (hasPrompt && command.options.prompt_file !== undefined && command.options.prompt !== undefined) {
+    throw new Error("Choose either --prompt or --prompt-file.");
+  }
   for (const option of Object.keys(command.options)) {
     if (option.startsWith("_")) continue;
     if (key === "video download" && option === "last_frame") {
@@ -245,15 +256,28 @@ function validateCommandOptions(command) {
     } else if (MEDIA_INPUT_OPTIONS.has(option) && command.options[option] === true) {
       throw new Error(`Missing value for --${option.replaceAll("_", "-")}.`);
     }
-    if (["audio", "image", "text"].includes(command.group) && !BOOLEAN_OPTIONS.has(option) && command.options[option] === true) {
+    if (key === "onboard" && option === "api_key") continue;
+    if (!BOOLEAN_OPTIONS.has(option) && command.options[option] === true
+      && !(key === "video download" && option === "last_frame") && !(command.group === "video" && option === "generate_audio")) {
       throw new Error(`Missing value for --${option.replaceAll("_", "-")}.`);
     }
+    if (hasPrompt && option === "prompt_file") continue;
     if (GLOBAL_OPTIONS.has(option) || allowed.has(option)) continue;
     const flag = `--${option.replaceAll("_", "-")}`;
     const helpCommand = command.action
       ? `flatkey ${command.group} ${command.action} --help`
       : `flatkey ${command.group} --help`;
     throw new Error(`Unknown option ${flag} for flatkey ${key}. Run \`${helpCommand}\` to see supported options.`);
+  }
+  validateOutput(command, hasPrompt || command.action === "download");
+  for (const option of ["wait_timeout", "poll_interval"]) {
+    const seconds = command.options[option];
+    if (seconds === undefined) continue;
+    const flag = "--" + option.replace("_", "-");
+    if (command.options.no_wait) throw new Error(`Remove --no-wait to use ${flag}.`);
+    if (!/^\d+$/.test(seconds) || Number(seconds) < 1 || Number(seconds) > 2_147_483) {
+      throw new Error(`Use 1 to 2147483 whole seconds for ${flag}.`);
+    }
   }
   return command;
 }
@@ -325,11 +349,21 @@ export async function runCommand(command, deps = {}) {
     return handleUtility(command, { ...deps, stdout, stderr });
   }
 
+  if (!command.options.dry_run) await checkDestination(command.options);
+  if (command.options.prompt_file !== undefined) {
+    const { readFile } = await import("node:fs/promises");
+    const path = await expandHomePath(command.options.prompt_file);
+    const prompt = (await readFile(path, "utf8")).replace(/^\uFEFF/, "");
+    if (!prompt.trim()) throw new Error("The prompt file is empty.");
+    const options = { ...command.options, prompt };
+    if (command.options.__media_inputs) options.__media_inputs = command.options.__media_inputs;
+    command = { ...command, options };
+  }
   if (command.group === "audio" && (command.action === "video-to-music" || isTaskCommand(command.group, command.action))) {
-    return handleSoundtrack(command, { ...deps, stderr });
+    return generationResult(command, await handleSoundtrack(command, { ...deps, stderr }));
   }
   if (isTaskCommand(command.group, command.action)) {
-    return handleVideoTask(command, { ...deps, stderr });
+    return generationResult(command, await handleVideoTask(command, { ...deps, stderr }));
   }
 
   if (["image", "video", "audio", "text"].includes(command.group)) {
@@ -349,7 +383,7 @@ export async function runCommand(command, deps = {}) {
     if (command.group === "image" && command.action === "upload") {
       return handleImageUpload(command, { ...deps, stdout, stderr });
     }
-    return handleGenerate(command, { ...deps, stdout, stderr });
+    return generationResult(command, await handleGenerate(command, { ...deps, stdout, stderr }));
   }
 
   throw new Error(`Unknown command: ${command.group}`);
@@ -600,9 +634,8 @@ async function handleImageUpload(command, deps) {
 }
 
 async function handleGenerate(command, deps) {
-  const format = command.group === "video"
-    ? videoOutputFormat(command.options.output_format, command.options.output)
-    : command.options.output_format;
+  const format = outputFormat(command);
+  if (command.group === "audio" && !command.options.prompt?.trim()) throw new Error("Supply a nonempty audio --prompt.");
   const isVideoCopy = command.group === "video" && command.action === "copy";
   if (isVideoCopy && !command.options.source) {
     throw new Error("Missing --source value. Run `flatkey video copy --help` to see supported options.");
@@ -659,16 +692,19 @@ async function handleGenerate(command, deps) {
     options.model ??= JEV_MODEL;
     if (!isJev(options.model)) throw new Error("Use typesafe/jev-1.13 with flatkey text decide.");
     const plan = planTextRequest(options);
-    if (options.dry_run) return { dryRun: true, kind: "decision", request: redactRequest(plan) };
+    if (options.dry_run) return { dryRun: true, kind: "decision", outputFormat: format, request: redactRequest(plan) };
     const response = await requestJsonFromPlan(options, plan);
     const answers = decisionAnswers(response, plan.body.questions);
-    const output = await writeTextOutput(JSON.stringify(answers, null, 2), options.output);
-    return { kind: "decision", model: plan.body.model, answers, usage: response.usage, output };
+    const artifacts = await persistText("decision", JSON.stringify(answers, null, 2), options, format);
+    return { model: plan.body.model, answers, usage: response.usage, outputFormat: format, artifacts };
   }
   const mediaDefaults = PREFERRED_MEDIA_MODELS[command.group];
   let warnings = [];
   if (mediaDefaults) {
-    const plan = command.group === "image" ? planImageRequest : planVideoRequest;
+    const plan = command.group === "image"
+      ? (settings) => planImageRequest(imageRequestOptions(settings, format))
+      : planVideoRequest;
+    if (command.group === "image" && format === "gif") options.output_format = format;
     let planOptions = options;
     if (isVideoCopy) {
       options.prompt ??= "Recreate the reference video as faithfully as possible while following the supplied depth motion.";
@@ -681,6 +717,7 @@ async function handleGenerate(command, deps) {
       planOptions = { ...options, __media_inputs: describedInputs(command, options) };
     }
     options.model = await resolveMediaModel(command.group, planOptions, plan);
+    if (command.group === "image") options.output_format = imageRequestOptions(options, format).output_format;
     if (command.group === "video") {
       const issues = videoRouteIssues({ ...planOptions, model: options.model });
       warnings = videoWarnings(options, issues);
@@ -766,7 +803,7 @@ async function handleGenerate(command, deps) {
       dryRun: true,
       kind: command.group,
       request: redactRequest(request),
-      ...(command.group === "video" ? { outputFormat: format } : {}),
+      ...(format ? { outputFormat: format } : {}),
       ...notices,
       ...(mediaDefaults && !command.options.model ? { previewModel: options.model } : {}),
       videoCopy: scrubVideoCopy(videoCopy),
@@ -829,8 +866,9 @@ async function handleGenerate(command, deps) {
     const artifactResponse = response;
     if (command.group === "text") {
       const text = extractTextResponse(response, resolveTextProtocol(options.model, options.protocol));
-      const output = await writeTextOutput(text, command.options.output);
-      return { kind: command.group, text, output, response };
+      const content = format === "json" ? JSON.stringify({ text }, null, 2) : text;
+      const artifacts = await persistText("text", content, options, format);
+      return { text, artifacts, outputFormat: format, model: options.model ?? "gpt-5.5", response };
     }
     const outDir = command.options.out ?? "flatkey-output";
     const artifacts = await persistArtifacts({
@@ -838,16 +876,25 @@ async function handleGenerate(command, deps) {
       response: artifactResponse,
       outDir,
       output: command.options.output,
-      downloadRemote: command.group === "video",
+      downloadRemote: command.group === "video" || Boolean(options.out || format),
       format,
       videoTools: videoTools(deps),
       fetch: command.group === "video" ? videoArtifactFetch(options, taskId) : (url, init) => fetchWithRetry(options, url, init),
     });
+    if (command.group === "image") {
+      const size = options.size?.trim().toLowerCase();
+      for (const { path, width, height } of artifacts) {
+        if (!width || !height || !/^\d+x\d+$/.test(size) || size === `${width}x${height}`) continue;
+        const warning = `Requested ${size}. The model returned ${width}x${height}. Saved ${path} at its original size.`;
+        warnings.push(warning);
+        if (!options.json) deps.stderr?.write?.(warning + "\n");
+      }
+    }
     return {
       kind: command.group,
       ...(taskId ? { taskId, ...videoFollowUps(options, taskId) } : {}),
-      ...notices,
-      ...(mediaDefaults ? { model: options.model } : {}),
+      ...(warnings.length ? { warnings } : {}),
+      model: options.model ?? (command.action === "generate" ? "eleven_multilingual_v2" : undefined),
       artifacts,
       response: scrubArtifactResponse(artifactResponse),
       ...(videoCopy ? { copyReferenceMode: options.__copy_reference_mode } : {}),
@@ -862,6 +909,14 @@ async function handleGenerate(command, deps) {
     animation.stop();
     await videoCopy?.cleanup?.();
   }
+}
+
+function imageRequestOptions(options, format) {
+  const family = imageModelFamily(options.model);
+  const native = family === "gpt" || (family === "seedream" && !/seedream[-_.]?4[-_.]?5/i.test(options.model)
+    && ["png", "jpeg"].includes(format));
+  // Animated output must be generated by the model. Still images can be converted locally.
+  return { ...options, output_format: native || format === "gif" ? format : undefined };
 }
 
 async function resolveMediaModel(kind, options, plan) {
@@ -1196,12 +1251,7 @@ function videoTools(deps) {
 
 async function handleVideoTask(command, deps) {
   const frame = command.options.last_frame === true;
-  if (frame && command.options.output_format !== undefined) {
-    throw new Error("--output-format is for video files. Omit it when using --last-frame.");
-  }
-  const format = command.action === "download" && !frame
-    ? videoOutputFormat(command.options.output_format, command.options.output)
-    : undefined;
+  const format = command.action === "download" ? outputFormat(command) : undefined;
   const taskId = command.options.task_id;
   if (typeof taskId !== "string" || !taskId.trim()) {
     throw new Error(`Missing video task ID. Run \`flatkey video ${command.action} --task-id <id>\`.`);
@@ -1244,7 +1294,7 @@ async function handleVideoTask(command, deps) {
       response: { url: planVideoContentRequest(options, taskId).url },
       fetch: videoArtifactFetch(options, taskId),
     });
-    return { taskId, status, artifacts };
+    return { taskId, status, model: task.model, artifacts };
   } catch (cause) {
     throw videoTaskError(options, taskId, cause.message, { cause, taskStatus: status });
   }
@@ -1266,7 +1316,7 @@ function videoTaskArgs(action, taskId, options) {
   const args = ["video", action, "--task-id", taskId, ...videoRouterArgs(options)];
   if (action === "download") {
     if (options.last_frame === true) args.push("--last-frame");
-    else if (options.output_format) args.push("--output-format", options.output_format);
+    if (options.output_format) args.push("--output-format", options.output_format);
     if (options.output) args.push("--output", options.output);
     else if (options.out) args.push("--out", options.out);
   }
@@ -1285,6 +1335,7 @@ function videoTaskError(options, taskId, message, { cause, code, taskStatus, res
   const http = getResponseMetadata(response);
   return new FlatkeyError(`${message}${audioHint ? ` ${audioHint}` : ""}${hint}`, {
     taskId, taskStatus, cause, code: code ?? cause?.code,
+    originalPath: cause?.originalPath,
     status: cause?.status ?? http?.status,
     requestId: cause?.requestId ?? http?.requestId ?? task?.request_id ?? task?.error?.request_id,
     retryAfterMs: cause?.retryAfterMs,
@@ -1308,7 +1359,7 @@ function videoFollowUps(options, taskId) {
   const next = {};
   if (options.return_last_frame) {
     // Never reuse an explicit video filename for the separate frame download.
-    next.lastFrameArgs = videoTaskArgs("download", taskId, { ...options, last_frame: true, output: undefined });
+    next.lastFrameArgs = videoTaskArgs("download", taskId, { ...options, last_frame: true, output: undefined, output_format: undefined });
   }
   if (options.draft) {
     next.renderArgs = ["video", "generate", "--model", options.model, "--draft-task-id", taskId, ...videoRouterArgs(options)];
@@ -1329,11 +1380,11 @@ function videoSubmissionReceipt(task, options, taskId) {
 async function waitForVideoResult(response, options, taskId) {
   if (!taskId) throw new Error("Video response contained neither a result nor a task ID.");
   const timeoutMs = parsePositiveInteger(
-    options.video_wait_timeout_ms ?? options.env?.FLATKEY_VIDEO_WAIT_TIMEOUT_MS,
+    options.wait_timeout ? Number(options.wait_timeout) * 1000 : options.video_wait_timeout_ms ?? options.env?.FLATKEY_VIDEO_WAIT_TIMEOUT_MS,
     600_000,
   );
   const intervalMs = parsePositiveInteger(
-    options.video_poll_interval_ms ?? options.env?.FLATKEY_VIDEO_POLL_INTERVAL_MS,
+    options.poll_interval ? Number(options.poll_interval) * 1000 : options.video_poll_interval_ms ?? options.env?.FLATKEY_VIDEO_POLL_INTERVAL_MS,
     5_000,
   );
   const deadline = Date.now() + timeoutMs;
@@ -1414,7 +1465,7 @@ function hasArtifact(response) {
       || response?.video?.url
       || response?.video?.temp_url
       || response?.data?.some?.((item) => item?.url || item?.temp_url || item?.b64_json || item?.base64 || item?.data)
-      || response?.artifacts?.some?.((item) => item?.url || item?.temp_url || item?.path)
+      || response?.artifacts?.some?.((item) => item?.url || item?.temp_url || item?.b64_json || item?.base64 || item?.data)
       || response?.content?.some?.((item) => item?.url || item?.video_url?.url || item?.data_url || item?.b64_json || item?.base64 || item?.data),
   );
 }
@@ -1424,12 +1475,11 @@ function videoTaskId(response) {
 }
 
 function isVideoDone(response) {
-  return ["completed", "done", "succeeded", "success"].includes(String(response?.status ?? "").toLowerCase());
+  return taskState(response?.status) === "completed";
 }
 
 function isVideoFailed(response) {
-  return ["failed", "failure", "cancelled", "canceled"].includes(String(response?.status ?? "").toLowerCase())
-    || Boolean(response?.error);
+  return taskState(response?.status) === "failed" || Boolean(response?.error);
 }
 
 function parsePositiveInteger(value, fallback) {
@@ -1495,23 +1545,20 @@ async function handleVoices(command, deps) {
     env: deps.env ?? process.env,
     configDir: deps.configDir,
   });
-  return getVoices({
-    apiKey,
-    baseUrl: routerOrigin,
-    fetch: deps.fetch,
-    verbose: command.options.verbose,
-    verboseLog: verboseLogger(deps.stderr, command.options.verbose),
-  });
-}
-
-async function writeTextOutput(text, output) {
-  if (!output) return undefined;
-  output = await expandHomePath(output);
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const { dirname } = await import("node:path");
-  await mkdir(dirname(output), { recursive: true });
-  await writeFile(output, text);
-  return output;
+  try {
+    return await getVoices({
+      apiKey,
+      baseUrl: routerOrigin,
+      fetch: deps.fetch,
+      verbose: command.options.verbose,
+      verboseLog: verboseLogger(deps.stderr, command.options.verbose),
+    });
+  } catch (error) {
+    if (error.code === "model_not_found") {
+      error.message += " Voice listing requires access to eleven_multilingual_v2. Check flatkey models --type audio.";
+    }
+    throw error;
+  }
 }
 
 async function expandHomePath(path) {
@@ -1634,15 +1681,11 @@ async function handleModels(command, deps) {
     verbose: command.options.verbose,
     verboseLog: verboseLogger(deps.stderr, command.options.verbose),
   };
-  const showVideo = command.options.capabilities;
-  if (showVideo && command.options.type && command.options.type !== "video") {
-    throw new Error("--capabilities is available for video models. Use flatkey models --type video --capabilities.");
-  }
   const list = await getModels({ ...options, baseUrl: routerOrigin ?? consoleOrigin });
-  const models = normalizeModels(list, showVideo ? "video" : command.options.type);
-  if (showVideo) {
+  const models = normalizeModels(list, command.options.type);
+  if (command.options.capabilities) {
     for (const model of models) {
-      model.capabilities = videoCapabilities(model.id);
+      model.capabilities = modelCapabilities(model);
     }
   }
   if (!command.options.pricing) return { models };
@@ -1668,9 +1711,6 @@ function formatHuman(result) {
   if (typeof result === "string") return result;
   if (!result || typeof result !== "object") return String(result);
   if (result.dryRun && result.request) return formatDryRun(result);
-  if (result.taskId && !result.kind && Array.isArray(result.artifacts)) {
-    return [`Video task: ${result.taskId}`, ...result.artifacts.map((artifact) => `Saved: ${artifact.path}`)].join("\n");
-  }
   if (result.kind === "upload") return formatUploadResult(result);
   if (result.kind) return formatGenerationResult(result);
   if (Array.isArray(result.models)) return formatModels(result.models, result.pricingGroup);
@@ -1687,7 +1727,7 @@ function formatDryRun(result) {
   if (result.previewModel) {
     lines.push(`Preview model: ${result.previewModel}. A live request selects from your account's model list.`);
   }
-  if (result.outputFormat) lines.push(`Local video format: ${result.outputFormat}`);
+  if (result.outputFormat) lines.push(`Local ${result.kind.split(" ")[0]} format: ${result.outputFormat}`);
   if (result.request.body !== undefined) {
     lines.push("Body:");
     lines.push(JSON.stringify(result.request.body, null, 2));
@@ -1713,32 +1753,34 @@ function formatTaskCommand(args) {
 
 function formatGenerationResult(result) {
   const next = [];
-  if (result.kind === "audio" && result.taskId) {
-    const lines = [`Audio task ${result.taskId} (${result.status}).`];
-    if (result.error?.message) lines.push(result.error.message);
-    if (result.downloadArgs) lines.push(`Download when ready: ${formatTaskCommand(result.downloadArgs)}`);
-    for (const item of result.artifacts ?? []) lines.push(`Saved: ${item.path}`);
-    if (result.audio?.length) lines.push(`Audio variants: ${result.audio.length}`);
-    return lines.join("\n");
-  }
   if (result.lastFrameArgs) next.push(`Download the last frame when ready: ${formatTaskCommand(result.lastFrameArgs)}`);
   if (result.renderArgs) next.push(`Start a new render after the draft completes: ${formatTaskCommand(result.renderArgs)}`);
-  if (result.downloadArgs) {
-    return [
-      `Video task ${result.taskId} (${result.status}).`,
-      `Download when ready: ${formatTaskCommand(result.downloadArgs)}`,
-      ...next,
-    ].join("\n");
+  if (result.taskId && !result.artifacts?.length) {
+    const lines = [`${titleCase(result.kind)} task ${result.taskId} (${result.status}).`];
+    const error = videoFailureReason(result);
+    if (error) lines.push(error);
+    if (result.hint) lines.push(result.hint);
+    if (result.requestId) lines.push(`Request ID: ${result.requestId}`);
+    if (result.progress !== undefined) lines.push(`Progress: ${result.progress}`);
+    if (result.downloadArgs) lines.push(`Download when ready: ${formatTaskCommand(result.downloadArgs)}`);
+    if (result.audio?.length) lines.push(`Audio variants: ${result.audio.length}`);
+    return [...lines, ...next].join("\n");
   }
   if (result.kind === "text" || result.kind === "decision") {
-    const lines = [result.kind === "decision" ? JSON.stringify(result.answers, null, 2) : result.text || "(empty text)"];
-    if (result.output) lines.push(`Saved: ${result.output}`);
+    const content = result.kind === "decision" ? JSON.stringify(result.answers, null, 2)
+      : result.outputFormat === "json" ? JSON.stringify({ text: result.text }, null, 2) : result.text;
+    const lines = [content];
+    if (result.output) lines.push(`- Saved: ${result.output}`);
     return lines.join("\n");
   }
   const artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
-  const lines = [artifacts.length ? `${titleCase(result.kind)} generated:` : `${titleCase(result.kind)} generated. No artifacts returned.`];
+  const lines = [`${titleCase(result.kind)} generated:`];
+  if (result.taskId) lines.push(`- Task: ${result.taskId} (${result.status})`);
   for (const artifact of artifacts) {
-    if (artifact.path) lines.push(`- Saved: ${artifact.path}`);
+    if (artifact.path) {
+      const size = artifact.width && artifact.height ? ` (${artifact.width}x${artifact.height})` : "";
+      lines.push(`- Saved: ${artifact.path}${size}`);
+    }
     else if (artifact.url) lines.push(`- URL: ${artifact.url}`);
     else lines.push(`- ${JSON.stringify(artifact)}`);
   }
@@ -1752,6 +1794,13 @@ function formatModels(models, pricingGroup) {
       const features = model.capabilities;
       const title = model.id + (pricingGroup ? "  " + formatPublicRate(model.pricing) : "");
       if (!features) return title + "  (no dedicated CLI adapter)";
+      if (model.type !== "video") {
+        return [
+          title + "  " + features.command,
+          "  Formats: " + features.outputFormats.join("/"),
+          "  Options: " + features.options.join(" "),
+        ].join("\n");
+      }
       const { min, max, values, byResolution } = features.durationSeconds;
       const seconds = values ? values.join("/") : `${min}-${max}`;
       const tiers = Object.entries(byResolution ?? {}).map(([tier, times]) => `${tier}: ${times.join("/")}s`);

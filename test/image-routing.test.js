@@ -15,9 +15,112 @@ test("rejects missing image flag values and invalid image counts before submissi
   for (const flag of ["--prompt", "--n", "--size", "--quality", "--output"]) {
     assert.throws(() => parseArgv(["image", "generate", flag, "--dry-run"]), /Missing value/);
   }
-  for (const n of ["garbage", "-2", "0", "1.5", "3x", "1e3", "9007199254740992"]) {
-    assert.throws(() => planImageRequest({ model: "gpt-image-2", prompt, n }), /--n/);
+  for (const model of ["gpt-image-2", "seedream-5-0", "grok-imagine-image", "gemini-nano-banana-3"]) {
+    for (const n of ["garbage", "-2", "0", "1.5", "3x", "1e0", "9007199254740992"]) {
+      assert.throws(() => planImageRequest({ model, prompt, n }), /--n/);
+    }
   }
+});
+
+test("image plans require a nonblank prompt even with a reference image", () => {
+  for (const model of ["gpt-image-2", "seedream-5-0", "grok-imagine-image", "gemini-nano-banana-3"]) {
+    for (const value of [undefined, "", "   ", true]) {
+      assert.throws(() => planImageRequest({ model, prompt: value, image_url: references }), /--prompt/);
+    }
+  }
+});
+
+test("image response format selects the native transport without changing the encoding", () => {
+  for (const model of ["gpt-image-2", "seedream-5-0", "grok-imagine-image"]) {
+    for (const image_url of [undefined, references]) {
+      const options = { model, prompt, image_url, out: "pictures" };
+      for (const response_format of ["b64_json", "url"]) {
+        const { body } = planImageRequest({ ...options, response_format });
+        assert.equal(body.response_format, response_format);
+        assert.equal(body.temp_url, model === "gpt-image-2" ? response_format === "url" : undefined);
+        assert.equal(body.output_format, undefined);
+      }
+      assert.throws(() => planImageRequest({ ...options, response_format: "png" }), /response.format/);
+    }
+  }
+  assert.equal(planImageRequest({ model: "seedream-5-0", prompt, out: "pictures" }).body.response_format, "b64_json");
+  assert.throws(() => planImageRequest({ model: "gemini-nano-banana-3", prompt, response_format: "b64_json" }), /--response-format/);
+  assert.throws(() => planImageRequest({ prompt, response_format: "b64_json", temp_url: true }), /temp_url/);
+});
+
+test("GPT image compression preserves zero and requires a lossy output format", () => {
+  for (const output_format of ["jpeg", "webp"]) {
+    const options = { model: "gpt-image-2", prompt, output_format };
+    for (const output_compression of ["0", "85", 100]) {
+      assert.equal(planImageRequest({ ...options, output_compression }).body.output_compression, Number(output_compression));
+    }
+    for (const output_compression of ["", -1, 101, "3x", "1.5", "1e2"]) {
+      assert.throws(() => planImageRequest({ ...options, output_compression }), /--output-compression/);
+    }
+  }
+  for (const output_format of [undefined, "png", "gif"]) {
+    assert.throws(() => planImageRequest({ prompt, output_format, output_compression: "50" }), /--output-format/);
+  }
+  for (const model of ["gemini-nano-banana-3", "grok-imagine-image", "seedream-5-0"]) {
+    assert.throws(() => planImageRequest({ prompt, model, output_compression: "50" }), /--output-compression/);
+  }
+});
+
+test("image ratios combine with resolution on Gemini and Grok Imagine generations and edits", () => {
+  for (const image_url of [undefined, references]) {
+    for (const flag of ["aspect", "ratio"]) {
+      const options = { prompt, size: "2k", image_url, [flag]: "16:9" };
+      const gemini = planImageRequest({ ...options, model: "gemini-nano-banana-3" });
+      assert.deepEqual(gemini.body.generationConfig.imageConfig, { imageSize: "2K", aspectRatio: "16:9" });
+      const grok = planImageRequest({ ...options, model: "grok-imagine-image-2.0" });
+      assert.equal(grok.body.resolution, "2k");
+      assert.equal(grok.body.aspect_ratio, "16:9");
+      assert.equal(grok.body.size, undefined);
+    }
+  }
+  const gemini = { prompt, model: "gemini-3-pro-image" };
+  const grok = { prompt, model: "grok-imagine-image" };
+  assert.deepEqual(planImageRequest({ ...gemini, size: "3:2", ratio: "3:2", aspect: "3:2" }).body.generationConfig.imageConfig, { aspectRatio: "3:2" });
+  assert.equal(planImageRequest({ ...grok, aspect: "19.5:9" }).body.aspect_ratio, "19.5:9");
+  for (const options of [gemini, grok]) {
+    assert.throws(() => planImageRequest({ ...options, ratio: "1:1", aspect: "16:9" }), /--ratio.*--aspect/);
+    assert.throws(() => planImageRequest({ ...options, ratio: "2K" }), /--ratio/);
+  }
+  assert.throws(() => planImageRequest({ ...gemini, size: "16:9", ratio: "1:1" }), /--size/);
+  assert.throws(() => planImageRequest({ ...gemini, ratio: "19.5:9" }), /--ratio/);
+  assert.throws(() => planImageRequest({ ...grok, ratio: "21:9" }), /--ratio/);
+  for (const model of ["gpt-image-2", "seedream-5-0", "grok-2-image-1212"]) {
+    assert.throws(() => planImageRequest({ model, prompt, aspect: "16:9" }), /--aspect/);
+  }
+});
+
+test("Gemini image size and ratio restrictions follow the selected model", () => {
+  const lite = { model: "gemini-3.1-flash-lite-image", prompt };
+  assert.deepEqual(planImageRequest({ ...lite, size: "1K", aspect: "9:16" }).body.generationConfig.imageConfig, {
+    imageSize: "1K", aspectRatio: "9:16",
+  });
+  assert.throws(() => planImageRequest({ ...lite, size: "2K" }), /--size/);
+  assert.throws(() => planImageRequest({ ...lite, ratio: "4:5" }), /aspect ratio/);
+  assert.throws(() => planImageRequest({ ...lite, size: "5:4" }), /aspect ratio/);
+  const flash = { model: "gemini-2.5-flash-image", prompt };
+  assert.deepEqual(planImageRequest({ ...flash, ratio: "3:4" }).body.generationConfig.imageConfig, { aspectRatio: "3:4" });
+  assert.throws(() => planImageRequest({ ...flash, size: "1K" }), /--size/);
+});
+
+test("CLI image options reach the selected model in the offline request preview", async () => {
+  const request = async (...args) => {
+    const command = parseArgv(["image", "generate", "--prompt", prompt, "--dry-run", ...args]);
+    return (await runCommand(command, { env: {}, fetch: () => { throw new Error("Unexpected request"); } })).request.body;
+  };
+  const gpt = await request("--model", "gpt-image-2", "--response-format", "b64_json", "--output-format", "webp", "--output-compression", "0");
+  assert.equal(gpt.output_compression, 0);
+  assert.equal(gpt.temp_url, false);
+  assert.equal(gpt.response_format, "b64_json");
+  const gemini = await request("--model", "gemini-nano-banana-3", "--size", "2K", "--aspect", "9:16");
+  assert.deepEqual(gemini.generationConfig.imageConfig, { imageSize: "2K", aspectRatio: "9:16" });
+  const grok = await request("--model", "grok-imagine-image", "--size", "1K", "--ratio", "16:9");
+  assert.equal(grok.aspect_ratio, "16:9");
+  assert.equal(grok.resolution, "1k");
 });
 
 test("GPT Image 2.6 enforces GIF frame and timing limits on generations and edits", () => {
@@ -195,10 +298,10 @@ test("Seedream base64 JPEG output uses the detected extension", async (t) => {
   assert.deepEqual((await run()).artifacts, [{ path: join(dir, "image-01.jpg") }]);
 });
 
-test("concurrent auto-named JPEGs preserve previous images across requested formats", async (t) => {
+test("concurrent auto-named JPEGs preserve existing images and number each new file", async (t) => {
   const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const { dir, run } = await runImage(t, { data: [{ b64_json: bytes.toString("base64") }] }, {
-    model: "seedream-5-0-pro", output_format: "png",
+    model: "seedream-5-0-pro",
   });
   const existing = join(dir, "image-01.jpg");
   await writeFile(existing, "original");
@@ -212,7 +315,7 @@ test("one image in a later candidate succeeds and text parts do not consume outp
   const { run } = await runImage(t, { candidates: [
     { finishReason: "IMAGE_SAFETY", content: { parts: [] } },
     { finishReason: "STOP", content: { parts: [{ text: "here" }, { fileData: { fileUri: url, mimeType: "image/jpeg" } }] } },
-  ] });
+  ] }, { out: undefined });
   assert.deepEqual((await run()).artifacts, [{ url }]);
   const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const second = await runImage(t, { candidates: [{ content: { parts: [

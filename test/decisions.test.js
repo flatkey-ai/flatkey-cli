@@ -61,7 +61,10 @@ test("preserves all three Jev answer types, numeric zero and usage, and saves th
     return Response.json({ model, answers, usage });
   } });
   assert.equal(calls, 1);
-  assert.deepEqual(result, { kind: "decision", model, answers, usage, output: out });
+  assert.deepEqual(result, {
+    kind: "decision", model, answers, usage, status: "completed", state: "completed",
+    output: out, outputFormat: "json", artifacts: [{ path: out }],
+  });
   assert.deepEqual(JSON.parse(await readFile(out, "utf8")), answers);
 });
 

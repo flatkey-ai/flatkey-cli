@@ -7,7 +7,7 @@ main(args).catch((error) => {
   if (jsonIndex >= 0 && args[jsonIndex] !== "--json=false" && !(args[jsonIndex] === "--json" && args[jsonIndex + 1] === "false")) {
     const { message, code, status, requestId, retryAfterMs, taskId, taskStatus, finishReason } = error;
     process.stderr.write(`${JSON.stringify({ error: {
-      message, code, status, requestId, retryAfterMs, taskId, taskStatus, finishReason,
+      message, code, status, requestId, retryAfterMs, taskId, taskStatus, finishReason, originalPath: error.originalPath,
     } })}\n`);
   } else {
     process.stderr.write(`${error.message}\n`);
