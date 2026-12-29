@@ -1,0 +1,47 @@
+{
+  "name": "@flatkey-ai/mcp",
+  "version": "0.3.0",
+  "description": "MCP server for images and videos (Nano Banana 3, GPT Image, Seedance, Kling, Wan) in Claude, Cursor and Codex. From Flatkey, the AI infrastructure platform with one API key.",
+  "type": "module",
+  "bin": {
+    "flatkey-mcp": "bin/flatkey-mcp.js"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "scripts": {
+    "start": "node bin/flatkey-mcp.js",
+    "start:http": "node bin/flatkey-mcp.js --http",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "flatkey",
+    "image-generation",
+    "video-generation",
+    "seedance",
+    "seedream",
+    "kling",
+    "gpt-image"
+  ],
+  "homepage": "https://flatkey.ai/mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flatkey-ai/flatkey-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flatkey-ai/flatkey-mcp/issues"
+  },
+  "mcpName": "io.github.flatkey-ai/flatkey-mcp",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

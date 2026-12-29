@@ -1,0 +1,4 @@
+node_modules
+flatkey-output
+*.tgz
+.env

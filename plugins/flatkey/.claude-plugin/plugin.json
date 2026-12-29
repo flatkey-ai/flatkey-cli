@@ -1,0 +1,25 @@
+{
+  "name": "flatkey",
+  "displayName": "Flatkey: images and videos",
+  "version": "0.3.1",
+  "description": "Make images and videos with Seedance, Kling, Wan, Seedream and more. Plans first, names the price and asks before it spends anything.",
+  "author": {
+    "name": "Flatkey",
+    "email": "support@flatkey.ai",
+    "url": "https://flatkey.ai"
+  },
+  "homepage": "https://flatkey.ai/mcp?utm_source=claude_code&utm_medium=plugin&utm_campaign=flatkey_mcp",
+  "repository": "https://github.com/flatkey-ai/flatkey-mcp",
+  "license": "MIT",
+  "keywords": [
+    "image-generation",
+    "video-generation",
+    "text-to-video",
+    "image-to-video",
+    "seedance",
+    "kling",
+    "wan",
+    "seedream",
+    "flatkey"
+  ]
+}

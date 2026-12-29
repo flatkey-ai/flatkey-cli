@@ -1,0 +1,21 @@
+{
+  "name": "flatkey",
+  "version": "0.3.0",
+  "description": "Make images and videos with Seedance, Kling, Wan, Seedream and more through one Flatkey API key.",
+  "mcpServers": {
+    "flatkey": {
+      "httpUrl": "https://console.flatkey.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FLATKEY_API_KEY}"
+      }
+    }
+  },
+  "settings": [
+    {
+      "name": "Flatkey API key",
+      "description": "Create a key at https://console.flatkey.ai/keys. It starts with sk-.",
+      "envVar": "FLATKEY_API_KEY",
+      "sensitive": true
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "flatkey-ai",
+  "description": "Plugins made by Flatkey",
+  "owner": {
+    "name": "Flatkey",
+    "email": "support@flatkey.ai"
+  },
+  "plugins": [
+    {
+      "name": "flatkey",
+      "source": "./plugins/flatkey",
+      "description": "Make images and videos with Seedance, Kling, Wan, Seedream and more. Plans first, names the price and asks before it spends anything.",
+      "category": "media",
+      "homepage": "https://flatkey.ai/mcp?utm_source=claude_code&utm_medium=plugin&utm_campaign=flatkey_mcp"
+    }
+  ]
+}

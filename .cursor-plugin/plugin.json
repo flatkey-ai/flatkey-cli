@@ -1,0 +1,28 @@
+{
+  "name": "flatkey",
+  "displayName": "Flatkey: images and videos",
+  "version": "0.3.1",
+  "description": "Make images and videos with Seedance, Kling, Wan, Seedream and more through one Flatkey account.",
+  "author": {
+    "name": "Flatkey",
+    "email": "support@flatkey.ai"
+  },
+  "homepage": "https://flatkey.ai/mcp?utm_source=grok_build_directory&utm_medium=listing&utm_campaign=flatkey_mcp",
+  "repository": "https://github.com/flatkey-ai/flatkey-mcp",
+  "license": "MIT",
+  "logo": "docs/icon.png",
+  "keywords": [
+    "mcp",
+    "image-generation",
+    "video-generation",
+    "text-to-video",
+    "image-to-video",
+    "seedance",
+    "kling",
+    "wan",
+    "seedream",
+    "flatkey"
+  ],
+  "skills": "./plugins/flatkey/skills/",
+  "mcpServers": "./mcp.json"
+}

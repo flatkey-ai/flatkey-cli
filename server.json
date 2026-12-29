@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.flatkey-ai/flatkey-mcp",
+  "title": "Flatkey: images and videos",
+  "description": "Make images and videos with Seedance, Kling, Wan, Seedream and more through one Flatkey account.",
+  "version": "0.3.0",
+  "websiteUrl": "https://flatkey.ai/mcp?utm_source=mcp_registry&utm_medium=listing&utm_campaign=flatkey_mcp",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/flatkey-ai/flatkey-mcp/main/docs/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "256x256"
+      ]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/flatkey-ai/flatkey-mcp",
+    "source": "github",
+    "id": "1511865653"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://console.flatkey.ai/mcp"
+    }
+  ]
+}
