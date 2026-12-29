@@ -1,0 +1,45 @@
+{
+  "name": "@flatkey-ai/pi-flatkey",
+  "version": "0.1.1",
+  "description": "Flatkey model provider for the coding agent Pi: chat models from Flatkey, the AI infrastructure platform with one API key for image, video and text models",
+  "type": "module",
+  "license": "MIT",
+  "author": "Flatkey <support@flatkey.ai>",
+  "homepage": "https://github.com/flatkey-ai/pi-flatkey#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flatkey-ai/pi-flatkey.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flatkey-ai/pi-flatkey/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "coding-agent",
+    "llm-provider",
+    "openai-compatible",
+    "deepseek",
+    "glm",
+    "kimi",
+    "qwen",
+    "minimax",
+    "gemini"
+  ],
+  "files": [
+    "extensions",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/flatkey.js"
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check:models": "node scripts/check-models.js"
+  }
+}
