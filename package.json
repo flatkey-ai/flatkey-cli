@@ -1,0 +1,50 @@
+{
+  "name": "@flatkey-ai/dsh-flatkey",
+  "version": "0.1.1",
+  "description": "Flatkey model provider for DeepSeek Harness (dsh): chat models from Flatkey, the AI infrastructure platform with one API key for image, video and text models",
+  "type": "module",
+  "license": "MIT",
+  "author": "Flatkey <support@flatkey.ai>",
+  "homepage": "https://github.com/flatkey-ai/dsh-flatkey#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flatkey-ai/dsh-flatkey.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flatkey-ai/dsh-flatkey/issues"
+  },
+  "icon": "icon.png",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "llm-provider",
+    "openai-compatible",
+    "deepseek",
+    "glm",
+    "kimi",
+    "qwen",
+    "minimax",
+    "gemini"
+  ],
+  "files": [
+    "cordis.patch.yml",
+    "icon.png",
+    "locale"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.5.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check:models": "node scripts/check-models.js"
+  },
+  "devDependencies": {
+    "yaml": "^2.8.0"
+  }
+}
