@@ -98,18 +98,84 @@ flatkey image generate \
 
 Gemini 拦截请求或未返回图片时，CLI 以非零状态退出。使用 `--json` 时，标准错误输出中的 `error.code` 分别是 `image_generation_blocked` 和 `image_no_output`。
 
+使用 Nano Banana 3 时指定 `--model gemini-nano-banana-3`。CLI 会通过 Gemini 原生接口请求图片输出，支持本地和远程参考图。
+
 ### 生成视频
 
+先查看账号中已开放的视频模型。`--capabilities` 会列出 CLI 支持的操作、素材类型、生成时长、分辨率和模型专属参数，`--pricing` 会附带公开的 PLG 单价。
+
 ```bash
+flatkey models --type video --capabilities --pricing --json
+
 flatkey video generate \
+  --model seedance-2.5 \
   --prompt "8 second cinematic product reveal, glossy black background" \
-  --model seedance-2.0 \
+  --duration 8 \
+  --resolution 720p \
   -o launch.mp4
 ```
 
-Seedance 2.5 用 `--first-frame` 或 `--first-frame-url` 指定首帧，宽高比跟随首帧。可省略 `--ratio` 或传 `--ratio adaptive`。MiniMax H3 支持 `--resolution 768P`（默认）或 `2K`。视频默认生成音频，需要静音时传 `--generate-audio false`。
+CLI 会在提交前检查操作、素材类型、时长、画幅和分辨率。账号目录决定当前可用的型号，包括已适配的 `grok-imagine-video-1.5-lite` 和 `minimax-h3-gpu-uncensored`。
 
-`video generate` 和 `video copy` 支持 `--no-wait`，异步任务受理后立即返回 `taskId`。CLI 已收到任务 ID 时，等待超时或任务失败的 JSON 错误中会保留 `error.taskId`。排队或处理中的任务可以用同一 ID 查询，完成后下载。
+| 模型系列 | 主要能力 |
+| --- | --- |
+| Seedance 2.0 / 2.5 | 基础 2.0 生成 4–15 秒，基础 2.5 生成 4–30 秒，均支持有序的图片、视频、音频参考和编辑。基础 2.5 还支持扩展、480p 草稿、1080p 正式渲染、显式 MOV 输出和最高 4K。 |
+| Wan 3.0 / HappyWan | 支持生成、编辑、参考素材和首尾帧。Wan 生成 2–30 秒，HappyWan 生成 2–45 秒，编辑会跟随源视频时长。HappyWan 可返回末帧。 |
+| Kling 4.0 | 支持 3–30 秒的 720p、1080p 文生视频，以及首帧和首尾帧生成。 |
+| Kling 4.5 Preview | `kling-4.5-preview` 支持 3–45 秒，分辨率为 480p 或 1080p（默认）。支持首帧和首尾帧。纯文本生成可选 `--prompt-mode director` 或 `precision`。 |
+| Grok Imagine Video | 支持最长 15 秒的文本、首帧或参考图生成。原版还支持视频编辑和 2–10 秒扩展。Grok 1.5 的尾帧能力取决于实际选择的上游线路。 |
+| MiniMax H3 | `MiniMax-H3` 支持 4–15 秒，分辨率为 768P 或 2K。`minimax-h3-uncensored` 支持 2–15 秒，Max 和 GPU 型号可选 5、10 或 15 秒，1080P 仅支持 5 秒。 |
+| Magi-2 | 生成 4–30 秒、1080p 的视频，支持提示词增强、种子和音频控制。`--action edit` 需要参考视频，模型会自动识别参考模式。 |
+
+本地图片可用 `--image` 或重复传入 `--file`。本地图片和 MP4/MOV 会先上传，参考素材顺序保持不变。远程视频用 `--video-url`，远程音频用 `--audio-url`，音频参考目前只接受 URL。`--first-frame`、`--last-frame` 用于边界帧。部分模型会把边界帧和普通参考素材作为互斥输入模式。
+
+`video generate`、`video copy` 和 `video download` 默认保存为 MP4 容器，视频编码统一为 H.264。原视频有音轨时统一为 AAC，没有音轨时保持静音。符合要求的 MP4 经校验后原样保存，编码符合要求的 MOV 只更换容器，只有不兼容的音视频流才会转码。更换容器、转码和复杂容器检查需要电脑上能找到 `ffmpeg` 和 `ffprobe`，也可以分别用 `FLATKEY_FFMPEG_PATH`、`FLATKEY_FFPROBE_PATH` 指定可执行文件路径。
+
+加 `--output-format original` 可原样保存上游 MP4 或 MOV；加 `--output-format mov` 可显式保存 MOV。这两个格式选项适用于生成、复刻和任务下载。使用 `-o` 时，文件后缀必须与目标格式一致。末帧仍单独保存为图片。
+
+```bash
+flatkey video generate --model seedance-2.5 --prompt "缓慢推进镜头" -o clip.mp4
+flatkey video download "$task_id" --output-format original --out ./original
+```
+
+```bash
+flatkey video generate \
+  --model seedance-2.5 \
+  --action edit \
+  --file input.mp4 \
+  --prompt "保留人物和镜头运动，增加薄雾" \
+  --dry-run --json
+
+flatkey video generate \
+  --model grok-imagine-video \
+  --action extend \
+  --file input.mp4 \
+  --prompt "继续当前镜头运动" \
+  --duration 5 \
+  --dry-run --json
+```
+
+部分线路会忽略 Seedance 固定镜头或末帧返回，也可能拒绝 Grok 音频开关、超过 7 张参考图或 Grok 1.5 尾帧。自动选模优先选择能满足这些要求的型号。用 `--dry-run --json` 查看 `warnings`。如果接受参数可能被忽略或请求被拒绝，可加 `--allow-route-dependent` 提交。
+
+安装了 `ffprobe` 时，CLI 会在上传前检查本地片段时长。Wan 3.0 单段 1–15 秒，输入合计不超过 15 秒，生成时输入和输出合计不超过 30 秒。HappyWan 单段 2–45 秒，输入合计不超过 45 秒。Seedance 2.0 编辑使用 2–15 秒源视频，默认输出时长按原片四舍五入到整秒，最短 4 秒，无法读取时长时默认 5 秒。
+
+Seedance 2.5 可以先生成 480p 草稿。草稿完成后，正式渲染会沿用原参数，新建一个 1080p 任务。CLI 会给出下一条命令，JSON 中的 `renderArgs` 可用于正式渲染，`lastFrameArgs` 可用于下载已申请的末帧。
+
+```bash
+flatkey video generate --model seedance-2.5 --draft --prompt "缓慢推进镜头" --json
+draft_task_id="task_..."
+flatkey video generate --model seedance-2.5 --draft-task-id "$draft_task_id" -o final.mp4
+```
+
+模型和线路支持末帧时，可在生成后单独下载图片。
+
+```bash
+flatkey video generate --model happywan --prompt "纸船穿过池塘" --return-last-frame --no-wait --json
+task_id="task_..."
+flatkey video download "$task_id" --last-frame -o final-frame.jpg
+```
+
+`video generate` 和 `video copy` 支持 `--no-wait`，异步任务受理后立即返回 `taskId`。CLI 已收到任务 ID 时，等待超时或任务失败的 JSON 错误中会保留 `error.taskId`。排队或处理中的任务可以用同一 ID 查询，完成后按所需格式下载，无需重新生成。
 
 ```bash
 flatkey video generate --prompt "slow camera pan" --no-wait --json
@@ -123,6 +189,8 @@ flatkey video download --task-id "$task_id" -o launch.mp4 --json
 加 `--dry-run --json` 可以离线查看请求。本地素材显示为 `<upload: 路径>`，远程 URL 原样保留，跳过上传和 URL 探测。`video copy --source input.mp4 --dry-run` 会用占位符表示待生成的深度视频，无需启动视频运行时。预演中省略 `--model` 时，`previewModel` 给出离线示例使用的模型。
 
 ### 生成语音
+
+语音生成和音色查询需要当前密钥能访问 `eleven_multilingual_v2`。视频配乐使用独立的 Sonilo 模型。
 
 ```bash
 flatkey audio generate \
@@ -159,7 +227,21 @@ flatkey audio music \
   -o music.mp3
 ```
 
+### 用 Sonilo 给视频配乐
+
+用 `--file` 传入一个本地 MP4 或 MOV，或用 `--video-url` 指定远程视频。按视频实际秒数填写 `--duration`，支持小数，最长 3600 秒，每个版本至少按 10 秒计费。默认生成一条 MP3，可用 `--output-format` 选择 `mp3`、`m4a` 或 `wav`。
+
+```bash
+flatkey audio video-to-music --file clip.mp4 --duration 12.5 --preserve-speech --ducking --no-wait --json
+flatkey audio status TASK_ID --json
+flatkey audio download TASK_ID --variant 0 -o score.mp3
+```
+
+将 `TASK_ID` 替换为提交返回的 `taskId`。省略 `--no-wait` 时会等待完成并下载。用 `--variants` 生成 1–10 个版本，默认全部下载，`--variant 0` 只取第一条。也可以用 `audio music --model sonilo-video-to-music` 提交任务。
+
 ### 生成文本
+
+默认使用 `--protocol auto`。两个 GLM 型号 `glm-5.4` 和 `glm-5.3-flashx` 走 Anthropic Messages，`gemini-3.8-flash` 走 Gemini 原生接口，其他聊天模型走 Chat Completions。可通过 `--protocol anthropic`、`gemini` 或 `openai` 手动选择。用 `--max-tokens` 限制输出长度，Messages 默认 1024。
 
 ```bash
 flatkey text generate \
@@ -168,17 +250,28 @@ flatkey text generate \
   -o headlines.txt
 ```
 
+### 用 Jev 判断、分类和评分
+
+`flatkey text decide` 默认调用 [Jev 1.13](https://docs.flatkey.ai/guides/jev)。用 `--state` 提供待判断的文本、JSON 对象或列表。用 `--prompt` 提一个是非问题，`answers.answer.noul` 返回肯定回答的概率。批量提问用 `--questions` 传入具名问题，支持 `noul` 判断、`choice` 分类和 `score` 评分。`-o` 保存答案对象。也可用 `text generate --model typesafe/jev-1.13` 进入同一流程。
+
+```bash
+flatkey text decide --state "请今天发出账单" --prompt "有截止时间吗？" --json
+flatkey text decide --state '{"color":"blue"}' \
+  --questions '{"color":{"type":"choice","instructions":"选择颜色","criteria":{"blue":"蓝","red":"红"}}}' \
+  -o answers.json --json
+```
+
 ### Credits、状态、模型
 
 ```bash
 flatkey credits --json
 flatkey status --json
 flatkey models --json
-flatkey models --type image --pricing --json
+flatkey models --type video --capabilities --pricing --json
 flatkey help --ai
 ```
 
-图像模型的 JSON 结果包含 `cliSupported`，表示 CLI 是否支持该模型。`models --pricing` 增加公开的 PLG 美元单价。JSON 中的 `pricingGroup` 为 `"plg"`，每个模型的 `pricing` 字段列出价格，没有公开单价时为 `null`。实际费用取决于账号和用量。
+`models --json` 用 `cliSupported` 标记 CLI 是否支持该模型的请求格式。目录随当前密钥的可用模型变化。文本模型包含默认协议 `protocol`，Sonilo 和 Jev 包含入口命令 `command`。视频模型加 `--capabilities` 后还会列出动作、输入、分辨率和选项。`models --pricing` 增加公开的 PLG 美元单价。JSON 中的 `pricingGroup` 为 `"plg"`，每个模型的 `pricing` 字段列出价格，没有公开单价时为 `null`。实际费用取决于账号和用量。
 
 ## 给 AI Agent 的最短说明
 

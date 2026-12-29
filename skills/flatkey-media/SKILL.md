@@ -49,18 +49,20 @@ Every model here takes up to 5 reference pictures.
 | `seedream-5-0-pro` | A second opinion on a hard prompt | `1K`, `2K`, or the same exact sizes | Per picture: the listed price for `1K`, double for all others. Each reference after the first adds a fifteenth of the listed price |
 | `grok-imagine-image-2.0` | Several variants at once: `--n 4` | `1k`, `2k` | Per picture, from the listed price. `2k` can cost more |
 | `gemini-3.1-flash-image` | Unusual shapes, changes to an existing picture | One of `1K`, `2K`, `4K`, or a shape such as `21:9`, not both | Per token, not known before the run |
+| `gemini-nano-banana-3` | New pictures or edits with references | Omit for the model default, or specify a shape such as `16:9` | Check the account catalog |
 | `gpt-image-2.6-flare` | Animated GIFs | Leave it out | Per token, not known before the run |
 
 ### Videos
 
 | Model | Good for | `--resolution` | `--duration` | References |
 | --- | --- | --- | --- | --- |
-| `seedance-2.0-mini` | Drafts and tests | `480p`, `720p` | 4 to 15 | 5 pictures and 3 clips |
-| `seedance-2.0` | Final clips | `480p`, `720p`, `1080p` | 4 to 15 | 5 pictures and 3 clips |
-| `seedance-2.5` | Long clips, many references | `480p`, `720p`, `1080p` | 4 to 30 | 30 pictures and 10 clips |
-| `MiniMax-H3` | Final clips in 2K | `768P`, `2K` | 4 to 15 | 5 pictures and 3 clips |
+| `seedance-2.0-mini` | Drafts and tests | `480p`, `720p` | 4 to 15 | 9 pictures and 3 clips |
+| `seedance-2.0` | Final clips | `480p`, `720p`, `1080p`, `4k` | 4 to 15 | 9 pictures and 3 clips |
+| `seedance-2.5` | Long clips, many references | `480p`, `720p`, `1080p`, `4k` | 4 to 30 | 30 pictures and 10 clips |
+| `MiniMax-H3` | Final clips in 2K | `768P`, `2K` | 4 to 15 | 9 pictures and 3 clips |
+| `kling-4.5-preview` | Text or boundary frames | `480p`, `1080p` | 3 to 45 | First frame and optional last frame |
 
-All four also take a first and a last frame instead of references. With a first frame, `seedance-2.5` needs `--ratio adaptive`. For other video models on the list, use a text prompt only.
+Run `flatkey models --type video --capabilities --json` to check allowed inputs and controls. With a first frame, `seedance-2.5` needs `--ratio adaptive`. Kling 4.5 accepts `--prompt-mode director` or `precision` on text-only requests. Omit `--ratio` and `--generate-audio` for Kling.
 
 ## 3. Price
 
@@ -82,7 +84,7 @@ Show the plan as a table with model, number, size or seconds, and price. Add the
 
 ## 4. Preview for free
 
-Add `--dry-run --json` to the full command. It prints the request without sending it. Local files appear as `<upload: name>`, and nothing checks yet that they exist. Compare model, seconds, resolution, shape and references with the approved plan. Always name `--model`, and for videos also `--duration`, `--resolution` and `--ratio`, or the defaults decide what you pay.
+Add `--dry-run --json` to the full command. It prints the request without sending it. Local files appear as `<upload: name>`. Compare model, seconds, resolution, shape and references with the approved plan. Name the model and use the duration, resolution and ratio controls supported by that model.
 
 ## 5. Generate
 
@@ -114,7 +116,7 @@ flatkey video status TASK_ID --json
 flatkey video download TASK_ID -o out/shot-1-draft.mp4 --json
 ```
 
-Ask for the status about every 20 seconds until it is `completed` or `failed`. Clips have sound unless you add `--generate-audio false`.
+Check the status about every 20 seconds until it is `completed` or `failed`. For a silent clip, choose a model with an audio switch and add `--generate-audio false`.
 
 ## 6. Several shots that belong together
 
@@ -165,7 +167,7 @@ A failed command ends with exit code 1. With `--json`, stderr holds `error.messa
 
 ## 10. Limits
 
-- The CLI makes videos up to 1080p, or 2K with `MiniMax-H3`.
+- Check the selected model's resolutions. `MiniMax-H3` supports 2K, and `seedance-2.0` and `seedance-2.5` support 4K.
 - Before version 0.3.11, the CLI doesn't switch off the "AI-generated" mark that Seedream can print in the corner.
 - Exact words in a picture and exact timing in a video often need more than one try. Plan the budget for that.
 - This skill is made by Flatkey, which sells the API behind the CLI. All options: `flatkey help --ai`. No terminal? The same models are in Flatkey's MCP server at https://console.flatkey.ai/mcp.

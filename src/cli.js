@@ -1,10 +1,14 @@
 import { join } from "node:path";
-import { mediaModelCandidates, PREFERRED_MEDIA_MODELS } from "./models.js";
+import { mediaModelCandidates, PREFERRED_MEDIA_MODELS, SONILO_MODEL } from "./models.js";
+import { videoCapabilities, videoRouteIssues, videoWarnings } from "./video/catalog.js";
+import { videoOutputFormat } from "./video/shared.js";
 import {
   DEFAULT_BASE_URL, DEFAULT_CONSOLE_URL, fetchVideoContent, fetchWithRetry, FlatkeyError, getModels, getResponseMetadata, getVideo, planVideoContentRequest,
-  planVideoStatusRequest, responseError,
+  planVideoStatusRequest, redactRequest, requestJsonFromPlan, responseError,
 } from "./api.js";
 import { persistArtifacts } from "./artifacts.js";
+import { extractTextResponse, resolveTextProtocol } from "./text.js";
+import { decisionAnswers, isJev, JEV_MODEL } from "./decisions.js";
 
 const COMMANDS = new Set([
   "audio",
@@ -23,14 +27,23 @@ const COMMANDS = new Set([
 ]);
 
 const GROUP_ACTIONS = new Set(["audio", "auth", "image", "text", "video"]);
-const BOOLEAN_OPTIONS = new Set(["ai", "dry_run", "help", "json", "keep_depth", "no_open", "no_wait", "open", "pricing", "verbose"]);
+const BOOLEAN_OPTIONS = new Set([
+  "ai", "dry_run", "help", "json", "keep_depth", "no_open", "no_wait", "open", "pricing", "verbose",
+  "allow_route_dependent", "camera_fixed", "capabilities", "draft", "enhance_prompt", "return_last_frame", "watermark",
+  "preserve_speech", "ducking",
+]);
 const GLOBAL_OPTIONS = new Set(["api_key", "base_url", "console_url", "dry_run", "help", "json", "output", "out", "verbose"]);
-const REPEATABLE_OPTIONS = new Set(["image", "image_url", "video_url"]);
-const MEDIA_INPUT_OPTIONS = new Set(["file", "image", "image_url", "video_url", "first_frame", "first_frame_url", "last_frame", "last_frame_url"]);
-const MAX_REFERENCE_IMAGES = 5;
+const REPEATABLE_OPTIONS = new Set(["image", "image_url", "video_url", "audio_url"]);
+const MEDIA_INPUT_OPTIONS = new Set(["file", ...REPEATABLE_OPTIONS, "first_frame", "first_frame_url", "last_frame", "last_frame_url"]);
 const COMMAND_OPTIONS = {
   "audio generate": new Set(["model", "prompt", "similarity_boost", "stability", "style", "voice_id"]),
   "audio music": new Set(["music_length_ms", "prompt"]),
+  "audio video-to-music": new Set([
+    "model", "file", "video_url", "duration", "prompt", "output_format", "variants", "segments",
+    "preserve_speech", "ducking", "no_wait",
+  ]),
+  "audio status": new Set(["task_id"]),
+  "audio download": new Set(["task_id", "variant", "output_format"]),
   "audio sfx": new Set(["duration", "prompt"]),
   "audio voices": new Set([]),
   "auth status": new Set([]),
@@ -41,17 +54,22 @@ const COMMAND_OPTIONS = {
   "image upload": new Set(["file"]),
   login: new Set(["console_url", "no_open", "open"]),
   logout: new Set([]),
-  models: new Set(["type", "pricing"]),
+  models: new Set(["type", "pricing", "capabilities"]),
   onboard: new Set(["api_key"]),
   status: new Set([]),
   text: new Set([]),
-  "text generate": new Set(["model", "prompt"]),
+  "text generate": new Set(["model", "prompt", "protocol", "max_tokens"]),
+  "text decide": new Set(["model", "prompt", "protocol", "state", "questions"]),
   version: new Set([]),
   video: new Set([]),
-  "video generate": new Set(["aspect", "duration", "file", "first_frame", "first_frame_url", "fps", "generate_audio", "image", "image_url", "last_frame", "last_frame_url", "model", "no_wait", "prompt", "ratio", "resolution", "video_url"]),
-  "video copy": new Set(["aspect", "depth_location", "depth_model", "depth_resolution", "duration", "fps", "frame_ratio", "generate_audio", "keep_depth", "model", "no_wait", "prompt", "ratio", "resolution", "source"]),
+  "video generate": new Set([
+    ...MEDIA_INPUT_OPTIONS, "action", "allow_route_dependent", "aspect", "camera_fixed", "draft", "draft_task_id", "duration",
+    "enhance_prompt", "fps", "generate_audio", "model", "no_wait", "output_format", "prompt", "prompt_mode", "ratio",
+    "resolution", "return_last_frame", "seed", "watermark",
+  ]),
+  "video copy": new Set(["aspect", "depth_location", "depth_model", "depth_resolution", "duration", "fps", "frame_ratio", "generate_audio", "keep_depth", "model", "no_wait", "output_format", "prompt", "ratio", "resolution", "source"]),
   "video status": new Set(["task_id"]),
-  "video download": new Set(["task_id"]),
+  "video download": new Set(["task_id", "last_frame", "output_format"]),
 };
 
 export function parseArgv(argv) {
@@ -85,9 +103,9 @@ export function parseArgv(argv) {
   }
   const action = hasAction ? maybeAction : undefined;
   const optionTokens = hasAction ? rest : argv.slice(1);
-  if (isVideoTaskCommand(group, action) && optionTokens[0] && !optionTokens[0].startsWith("-") && !isHelpToken(optionTokens[0])) {
+  if (isTaskCommand(group, action) && optionTokens[0] && !optionTokens[0].startsWith("-") && !isHelpToken(optionTokens[0])) {
     if (optionTokens.some((token) => token === "--task-id" || token.startsWith("--task-id="))) {
-      throw new Error("Specify the video task ID once.");
+      throw new Error(`Specify the ${group} task ID once.`);
     }
     optionTokens.unshift("--task-id");
   }
@@ -115,8 +133,8 @@ function isHelpToken(token) {
   return token === "help" || token === "--help" || token === "-h";
 }
 
-function isVideoTaskCommand(group, action) {
-  return group === "video" && (action === "status" || action === "download");
+function isTaskCommand(group, action) {
+  return (group === "video" || group === "audio") && (action === "status" || action === "download");
 }
 
 function parseOptions(tokens, repeatableOptions = REPEATABLE_OPTIONS) {
@@ -165,6 +183,7 @@ function parseOptions(tokens, repeatableOptions = REPEATABLE_OPTIONS) {
       }
       value = value === "true";
     }
+    if (name === "task_id" && Object.hasOwn(options, name)) throw new Error("Specify the task ID once.");
     if (repeatableOptions.has(name)) {
       options[name] = [...asArray(options[name]), value];
     } else {
@@ -203,10 +222,32 @@ function asArray(value) {
 }
 
 function validateCommandOptions(command) {
+  if (command.group === "text") {
+    if (command.action === "generate" && isJev(command.options.model)) command.action = "decide";
+    if (command.action === "decide" && !isJev(command.options.model ?? JEV_MODEL)) {
+      throw new Error("flatkey text decide accepts the Jev model typesafe/jev-1.13.");
+    }
+  }
+  if (command.group === "audio" && ["music", "generate"].includes(command.action)
+    && command.options.model === SONILO_MODEL) {
+    command.action = "video-to-music";
+  }
   const key = command.action ? `${command.group} ${command.action}` : command.group;
+  if (key === "audio video-to-music") {
+    if (command.options.__media_inputs?.length > 1) throw new Error("Provide exactly one video with --file or --video-url.");
+    if (Array.isArray(command.options.video_url)) command.options.video_url = command.options.video_url[0];
+  }
   const allowed = COMMAND_OPTIONS[key] ?? new Set();
   for (const option of Object.keys(command.options)) {
     if (option.startsWith("_")) continue;
+    if (key === "video download" && option === "last_frame") {
+      if (command.options[option] !== true) throw new Error("Use --last-frame with -o <image> to download a frame.");
+    } else if (MEDIA_INPUT_OPTIONS.has(option) && command.options[option] === true) {
+      throw new Error(`Missing value for --${option.replaceAll("_", "-")}.`);
+    }
+    if (["audio", "image", "text"].includes(command.group) && !BOOLEAN_OPTIONS.has(option) && command.options[option] === true) {
+      throw new Error(`Missing value for --${option.replaceAll("_", "-")}.`);
+    }
     if (GLOBAL_OPTIONS.has(option) || allowed.has(option)) continue;
     const flag = `--${option.replaceAll("_", "-")}`;
     const helpCommand = command.action
@@ -284,7 +325,10 @@ export async function runCommand(command, deps = {}) {
     return handleUtility(command, { ...deps, stdout, stderr });
   }
 
-  if (isVideoTaskCommand(command.group, command.action)) {
+  if (command.group === "audio" && (command.action === "video-to-music" || isTaskCommand(command.group, command.action))) {
+    return handleSoundtrack(command, { ...deps, stderr });
+  }
+  if (isTaskCommand(command.group, command.action)) {
     return handleVideoTask(command, { ...deps, stderr });
   }
 
@@ -298,7 +342,7 @@ export async function runCommand(command, deps = {}) {
         ? ["generate", "upload"].includes(command.action)
         : command.group === "video"
           ? ["generate", "copy"].includes(command.action)
-          : command.action === "generate";
+          : command.action === "generate" || command.action === "decide";
     if (!validAction) {
       throw new Error(`Unknown action for ${command.group}: ${command.action}`);
     }
@@ -556,6 +600,9 @@ async function handleImageUpload(command, deps) {
 }
 
 async function handleGenerate(command, deps) {
+  const format = command.group === "video"
+    ? videoOutputFormat(command.options.output_format, command.options.output)
+    : command.options.output_format;
   const isVideoCopy = command.group === "video" && command.action === "copy";
   if (isVideoCopy && !command.options.source) {
     throw new Error("Missing --source value. Run `flatkey video copy --help` to see supported options.");
@@ -608,15 +655,54 @@ async function handleGenerate(command, deps) {
   if (Array.isArray(command.options.__media_inputs)) {
     options.__media_inputs = command.options.__media_inputs;
   }
+  if (command.group === "text" && (command.action === "decide" || isJev(options.model))) {
+    options.model ??= JEV_MODEL;
+    if (!isJev(options.model)) throw new Error("Use typesafe/jev-1.13 with flatkey text decide.");
+    const plan = planTextRequest(options);
+    if (options.dry_run) return { dryRun: true, kind: "decision", request: redactRequest(plan) };
+    const response = await requestJsonFromPlan(options, plan);
+    const answers = decisionAnswers(response, plan.body.questions);
+    const output = await writeTextOutput(JSON.stringify(answers, null, 2), options.output);
+    return { kind: "decision", model: plan.body.model, answers, usage: response.usage, output };
+  }
   const mediaDefaults = PREFERRED_MEDIA_MODELS[command.group];
+  let warnings = [];
   if (mediaDefaults) {
     const plan = command.group === "image" ? planImageRequest : planVideoRequest;
-    const planOptions = isVideoCopy ? {
-      ...options,
-      __media_inputs: [{ kind: "video", role: "reference_video", url: "<generated>/depth.mp4" }],
-    } : options;
+    let planOptions = options;
+    if (isVideoCopy) {
+      options.prompt ??= "Recreate the reference video as faithfully as possible while following the supplied depth motion.";
+      planOptions = {
+        ...options,
+        duration: options.duration === undefined ? undefined : Math.round(Number(options.duration)),
+        __media_inputs: [{ kind: "video", role: "reference_video", url: "<generated>/depth.mp4" }],
+      };
+    } else if (command.group === "video") {
+      planOptions = { ...options, __media_inputs: describedInputs(command, options) };
+    }
     options.model = await resolveMediaModel(command.group, planOptions, plan);
+    if (command.group === "video") {
+      const issues = videoRouteIssues({ ...planOptions, model: options.model });
+      warnings = videoWarnings(options, issues);
+      if (issues.length && !options.allow_route_dependent) {
+        const hint = "Remove these settings or use --allow-route-dependent to submit with them.";
+        if (!options.dry_run) throw new FlatkeyError(warnings[0] + " " + hint, { code: "route_dependent_video_input" });
+        warnings.push(hint);
+      }
+    }
+    if (command.group === "video" && !isVideoCopy && !options.dry_run) {
+      const localClips = planOptions.__media_inputs.filter(({ local, kind }) => local && kind === "video");
+      if (localClips.length) {
+        const { checkLocalClips } = await import("./video/references.js");
+        const files = await Promise.all(localClips.map(({ value }) => expandHomePath(value)));
+        options.duration = await checkLocalClips(options, files, deps);
+      }
+    }
   }
+  if (!options.json) {
+    for (const warning of warnings) deps.stderr?.write?.(warning + "\n");
+  }
+  const notices = warnings.length ? { warnings } : {};
   let videoCopy;
   if (isVideoCopy) {
     const { prepareVideoCopy, validateCopyDuration, parseDepthResolution, parseFrameRatio } = await import("./video-copy.js");
@@ -631,8 +717,8 @@ async function handleGenerate(command, deps) {
     } else {
       videoCopy = await (deps.prepareVideoCopy ?? prepareVideoCopy)(command.options, deps);
     }
-    options.prompt ??= "Recreate the reference video as faithfully as possible while following the supplied depth motion.";
-    options.duration = videoCopy.duration;
+    // The source may end between frames. Video submission APIs accept whole seconds.
+    options.duration = videoCopy.duration === undefined ? undefined : Math.round(videoCopy.duration);
     options.__media_inputs = [{
       name: "depth_video",
       value: videoCopy.depthPath,
@@ -680,6 +766,8 @@ async function handleGenerate(command, deps) {
       dryRun: true,
       kind: command.group,
       request: redactRequest(request),
+      ...(command.group === "video" ? { outputFormat: format } : {}),
+      ...notices,
       ...(mediaDefaults && !command.options.model ? { previewModel: options.model } : {}),
       videoCopy: scrubVideoCopy(videoCopy),
       copyReferenceMode: options.__copy_reference_mode,
@@ -691,6 +779,7 @@ async function handleGenerate(command, deps) {
   });
   animation.start(command.group);
   let taskId;
+  let taskStatus;
   try {
     let response;
     try {
@@ -714,11 +803,7 @@ async function handleGenerate(command, deps) {
         value,
         kind: "local",
         optionName: "image",
-        role: index === 0
-          ? "first_frame"
-          : index === (videoCopy.referencePaths.length - 1)
-            ? "last_frame"
-            : "reference_image",
+        role: "reference_image",
       }));
       await prepareMediaInputs(command, options, {
         apiKey,
@@ -737,17 +822,17 @@ async function handleGenerate(command, deps) {
       taskId = videoTaskId(response);
       const task = videoTaskPayload(response);
       const completed = completedVideoResult(response, options, taskId);
-      if (!completed && options.no_wait && taskId) return videoSubmissionReceipt(task, options, taskId);
+      if (!completed && options.no_wait && taskId) return { ...videoSubmissionReceipt(task, options, taskId), ...notices };
       response = completed ?? await waitForVideoResult(task, options, taskId);
+      taskStatus = "completed";
     }
     const artifactResponse = response;
     if (command.group === "text") {
-      const text = extractText(response);
+      const text = extractTextResponse(response, resolveTextProtocol(options.model, options.protocol));
       const output = await writeTextOutput(text, command.options.output);
       return { kind: command.group, text, output, response };
     }
     const outDir = command.options.out ?? "flatkey-output";
-    const format = command.group === "image" ? command.options.output_format : undefined;
     const artifacts = await persistArtifacts({
       kind: command.group,
       response: artifactResponse,
@@ -755,11 +840,13 @@ async function handleGenerate(command, deps) {
       output: command.options.output,
       downloadRemote: command.group === "video",
       format,
+      videoTools: videoTools(deps),
       fetch: command.group === "video" ? videoArtifactFetch(options, taskId) : (url, init) => fetchWithRetry(options, url, init),
     });
     return {
       kind: command.group,
-      ...(taskId ? { taskId } : {}),
+      ...(taskId ? { taskId, ...videoFollowUps(options, taskId) } : {}),
+      ...notices,
       ...(mediaDefaults ? { model: options.model } : {}),
       artifacts,
       response: scrubArtifactResponse(artifactResponse),
@@ -768,7 +855,7 @@ async function handleGenerate(command, deps) {
   } catch (error) {
     if (!error.taskId && command.group === "video"
       && (taskId || silentVideoHint(options, undefined, error.message, error.code))) {
-      throw videoTaskError(options, taskId, error.message, { cause: error });
+      throw videoTaskError(options, taskId, error.message, { cause: error, taskStatus });
     }
     throw error;
   } finally {
@@ -788,14 +875,20 @@ async function resolveMediaModel(kind, options, plan) {
     ? { data: PREFERRED_MEDIA_MODELS[kind].map((id) => ({ id, type: kind })) }
     : await getModels(options);
   let lastReason;
+  let conditionalModel;
   for (const model of mediaModelCandidates(catalog, kind, options)) {
     try {
       plan({ ...options, model });
+      if (kind === "video" && videoRouteIssues({ ...options, model }).length) {
+        conditionalModel ??= model;
+        continue;
+      }
       return model;
     } catch (error) {
       lastReason = error.message;
     }
   }
+  if (conditionalModel) return conditionalModel;
   throw new FlatkeyError(
     `No available ${kind} model for this request.${lastReason ? ` ${lastReason}` : ""} Run flatkey models --type ${kind} or specify --model.`,
     { code: "no_available_model" },
@@ -803,9 +896,12 @@ async function resolveMediaModel(kind, options, plan) {
 }
 
 async function prepareMediaInputs(command, options, deps) {
-  const mediaInputs = orderedMediaInputs(command, options).map((input) => describeMediaInput(input, command.group));
+  const mediaInputs = describedInputs(command, options);
   if (mediaInputs.length === 0) return;
-  assertMediaReferenceLimit(mediaInputs, command.group, options.model);
+  if (command.group === "video" && options.__copy_reference_mode) {
+    const { planVideoRequest } = await import("./api.js");
+    planVideoRequest({ ...options, __media_inputs: mediaInputs });
+  }
 
   const resolved = [];
   for (const { local, ...input } of mediaInputs) {
@@ -815,12 +911,21 @@ async function prepareMediaInputs(command, options, deps) {
     } else if (local) {
       input.value = await uploadLocalMedia(input, deps);
     } else {
-      const media = await confirmRemoteMediaUrl(input.value, command.group, deps, input.name);
-      input.mime = media.contentType;
+      if (command.group === "video" && input.value.startsWith("asset://")) {
+        // The router resolves account-owned assets after authentication.
+        input.mime = undefined;
+      } else {
+        const media = await confirmRemoteMediaUrl(input.value, command.group, deps, input.name);
+        input.mime = media.contentType;
+      }
     }
     resolved.push(input);
   }
   options.__media_inputs = resolved;
+}
+
+function describedInputs(command, options) {
+  return orderedMediaInputs(command, options).map((input) => describeMediaInput(input, command.group));
 }
 
 function describeMediaInput(input, commandGroup) {
@@ -830,7 +935,7 @@ function describeMediaInput(input, commandGroup) {
   if (local && (!media || !allowedMediaKindsForOption(commandGroup, name).has(media.kind))) {
     throw new Error(`Unsupported --${name.replaceAll("_", "-")} file type for flatkey ${commandGroup} generate: ${input.value}`);
   }
-  const kind = local ? media.kind : name === "video_url" ? "video" : "image";
+  const kind = local ? media.kind : name === "video_url" ? "video" : name === "audio_url" ? "audio" : "image";
   return {
     name,
     value: input.value,
@@ -839,27 +944,6 @@ function describeMediaInput(input, commandGroup) {
     mime: media?.kind === kind ? media.contentType : undefined,
     local,
   };
-}
-
-function assertMediaReferenceLimit(mediaInputs, commandGroup, model) {
-  const imageInputs = mediaInputs.filter((entry) => entry.kind !== "video");
-  const videoInputs = mediaInputs.filter((entry) => entry.kind === "video");
-  if (isSeedance25Model(model)) {
-    if (imageInputs.length > 30) {
-      throw new Error(`Too many reference images for flatkey ${commandGroup} generate with Seedance 2.5: maximum 30.`);
-    }
-    if (videoInputs.length > 10) {
-      throw new Error(`Too many reference videos for flatkey ${commandGroup} generate with Seedance 2.5: maximum 10.`);
-    }
-    return;
-  }
-  if (imageInputs.length > MAX_REFERENCE_IMAGES) {
-    throw new Error(`Too many reference images for flatkey ${commandGroup} generate: maximum ${MAX_REFERENCE_IMAGES}.`);
-  }
-}
-
-function isSeedance25Model(model) {
-  return String(model ?? "").toLowerCase().replaceAll(/[-_.]/g, "").includes("seedance25");
 }
 
 function orderedMediaInputs(command, options) {
@@ -892,6 +976,7 @@ function orderedMediaInputs(command, options) {
   pushUrl("image_url", options.image_url);
   if (command.group === "video") {
     pushUrl("video_url", options.video_url);
+    pushUrl("audio_url", options.audio_url);
     pushLocal("first_frame", options.first_frame);
     pushUrl("first_frame_url", options.first_frame_url);
     pushLocal("last_frame", options.last_frame);
@@ -997,6 +1082,15 @@ function mediaInfoFromBytes(bytes) {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { kind: "image", contentType: "image/jpeg" };
   if (ascii(0, 4) === "RIFF" && bytes.length >= 12 && ascii(8, 12) === "WEBP") return { kind: "image", contentType: "image/webp" };
   if (ascii(0, 4) === "GIF8") return { kind: "image", contentType: "image/gif" };
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WAVE") return { kind: "audio", contentType: "audio/wav" };
+  if (ascii(0, 4) === "fLaC") return { kind: "audio", contentType: "audio/flac" };
+  if (ascii(0, 4) === "OggS" && (ascii(28, 36) === "OpusHead" || ascii(29, 35) === "vorbis")) {
+    return { kind: "audio", contentType: "audio/ogg" };
+  }
+  if (bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) return { kind: "audio", contentType: "audio/aac" };
+  if (ascii(0, 3) === "ID3" || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) {
+    return { kind: "audio", contentType: "audio/mpeg" };
+  }
   if (ascii(0, 2) === "BM" && bytes.length >= 18 && [12, 40, 52, 56, 64, 108, 124].includes(bytes.readUInt32LE(14))) {
     return { kind: "image", contentType: "image/bmp" };
   }
@@ -1005,6 +1099,7 @@ function mediaInfoFromBytes(bytes) {
     const brand = ascii(8, 12);
     if (["heic", "heix", "hevc", "hevx", "heim", "heis"].includes(brand)) return { kind: "image", contentType: "image/heic" };
     if (["mif1", "msf1"].includes(brand)) return { kind: "image", contentType: "image/heif" };
+    if (brand === "M4A ") return { kind: "audio", contentType: "audio/mp4" };
     if (brand === "qt  ") return { kind: "video", contentType: "video/quicktime" };
     if (["isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash", "M4V "].includes(brand)) {
       return { kind: "video", contentType: "video/mp4" };
@@ -1036,19 +1131,21 @@ function mediaInfoFromPath(file) {
 const SUPPORTED_MEDIA_TYPES = new Set([
   "image/bmp", "image/gif", "image/heic", "image/heif", "image/jpeg", "image/png", "image/tiff", "image/webp",
   "video/mp4", "video/quicktime",
+  "audio/aac", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/wav", "audio/x-wav", "audio/flac", "audio/ogg",
 ]);
 
 function mediaInfoFromMime(contentType) {
   if (typeof contentType !== "string") return undefined;
   const type = contentType.split(";", 1)[0].trim().toLowerCase();
   if (!SUPPORTED_MEDIA_TYPES.has(type)) return undefined;
-  return { kind: type.startsWith("video/") ? "video" : "image", contentType: type };
+  return { kind: type.split("/")[0], contentType: type };
 }
 
 function mediaRoleFromOption(optionName, kind) {
   if (optionName === "first_frame" || optionName === "first_frame_url") return "first_frame";
   if (optionName === "last_frame" || optionName === "last_frame_url") return "last_frame";
   if (kind === "video") return "reference_video";
+  if (kind === "audio") return "reference_audio";
   return "reference_image";
 }
 
@@ -1056,6 +1153,7 @@ function allowedMediaKindsForOption(commandGroup, optionName) {
   if (commandGroup === "image") return new Set(["image"]);
   if (optionName === "file") return new Set(["image", "video"]);
   if (optionName === "video_url") return new Set(["video"]);
+  if (optionName === "audio_url") return new Set(["audio"]);
   if (optionName === "first_frame" || optionName === "first_frame_url" || optionName === "last_frame" || optionName === "last_frame_url" || optionName === "image" || optionName === "image_url") {
     return new Set(["image"]);
   }
@@ -1070,7 +1168,40 @@ function headerValue(headers, name) {
   return headers[name] ?? headers[name.toLowerCase()];
 }
 
+async function handleSoundtrack(command, deps) {
+  const { resolveApiKey, resolveOrigins } = await import("./config.js");
+  const { runSonilo } = await import("./sonilo.js");
+  const config = { env: deps.env ?? process.env, configDir: deps.configDir };
+  const { routerOrigin } = await resolveOrigins({ ...config, baseUrl: command.options.base_url });
+  const { dry_run, api_key, file, ...settings } = command.options;
+  return runSonilo(command.action, {
+    ...settings, dry_run,
+    file: dry_run ? file : await expandHomePath(file),
+    apiKey: dry_run ? undefined : await resolveApiKey({ ...config, apiKey: api_key }),
+    baseUrl: routerOrigin ?? DEFAULT_BASE_URL,
+    env: config.env,
+    fetch: deps.fetch,
+    sleep: deps.sleep,
+    verboseLog: verboseLogger(deps.stderr, command.options.verbose),
+  });
+}
+
+function videoTools(deps) {
+  const env = deps.env ?? process.env;
+  return {
+    ffmpegPath: deps.ffmpegPath ?? env.FLATKEY_FFMPEG_PATH,
+    ffprobePath: deps.ffprobePath ?? env.FLATKEY_FFPROBE_PATH,
+  };
+}
+
 async function handleVideoTask(command, deps) {
+  const frame = command.options.last_frame === true;
+  if (frame && command.options.output_format !== undefined) {
+    throw new Error("--output-format is for video files. Omit it when using --last-frame.");
+  }
+  const format = command.action === "download" && !frame
+    ? videoOutputFormat(command.options.output_format, command.options.output)
+    : undefined;
   const taskId = command.options.task_id;
   if (typeof taskId !== "string" || !taskId.trim()) {
     throw new Error(`Missing video task ID. Run \`flatkey video ${command.action} --task-id <id>\`.`);
@@ -1087,7 +1218,10 @@ async function handleVideoTask(command, deps) {
   };
   if (command.options.dry_run) {
     const plan = command.action === "status" ? planVideoStatusRequest : planVideoContentRequest;
-    return { dryRun: true, kind: `video ${command.action}`, request: redactRequest(plan(options, taskId)) };
+    return {
+      dryRun: true, kind: `video ${command.action}`, request: redactRequest(plan(options, taskId)),
+      ...(format ? { outputFormat: format } : {}),
+    };
   }
   options.apiKey = await resolveApiKey({ ...config, apiKey: command.options.api_key });
   const response = await readVideoStatus(options, taskId);
@@ -1105,7 +1239,8 @@ async function handleVideoTask(command, deps) {
   }
   try {
     const artifacts = await persistArtifacts({
-      kind: "video", outDir: command.options.out, output: command.options.output, downloadRemote: true,
+      kind: frame ? "image" : "video", format, videoTools: videoTools(deps),
+      outDir: command.options.out, output: command.options.output, downloadRemote: true,
       response: { url: planVideoContentRequest(options, taskId).url },
       fetch: videoArtifactFetch(options, taskId),
     });
@@ -1122,11 +1257,16 @@ function videoArtifactFetch(options, taskId) {
     : fetchWithRetry(options, url, init);
 }
 
-function videoTaskArgs(action, taskId, options) {
-  const args = ["video", action, "--task-id", taskId];
+function videoRouterArgs(options) {
   const router = options.base_url ?? (options.baseUrl !== DEFAULT_BASE_URL ? options.baseUrl : undefined);
-  if (router) args.push("--base-url", router);
+  return router ? ["--base-url", router] : [];
+}
+
+function videoTaskArgs(action, taskId, options) {
+  const args = ["video", action, "--task-id", taskId, ...videoRouterArgs(options)];
   if (action === "download") {
+    if (options.last_frame === true) args.push("--last-frame");
+    else if (options.output_format) args.push("--output-format", options.output_format);
     if (options.output) args.push("--output", options.output);
     else if (options.out) args.push("--out", options.out);
   }
@@ -1135,7 +1275,11 @@ function videoTaskArgs(action, taskId, options) {
 
 function videoTaskError(options, taskId, message, { cause, code, taskStatus, response } = {}) {
   const action = isVideoDone({ status: taskStatus }) ? "download" : "status";
-  const hint = taskId ? ` Run \`${formatVideoTaskCommand(videoTaskArgs(action, taskId, options))}\` to access this task.` : "";
+  const recoverOriginal = action === "download" &&
+    ["video_conversion_unavailable", "video_conversion_failed", "video_output_extension_mismatch"].includes(cause?.code);
+  const retry = recoverOriginal ? { ...options, output_format: "original", output: undefined } : options;
+  const purpose = recoverOriginal ? "download the original video without converting it" : "access this task";
+  const hint = taskId ? ` Run \`${formatTaskCommand(videoTaskArgs(action, taskId, retry))}\` to ${purpose}.` : "";
   const task = videoTaskPayload(response);
   const audioHint = silentVideoHint(options, task, message, code ?? cause?.code);
   const http = getResponseMetadata(response);
@@ -1160,10 +1304,24 @@ function videoTaskPayload(response) {
     && !response.status && !response.error ? response.data : response;
 }
 
+function videoFollowUps(options, taskId) {
+  const next = {};
+  if (options.return_last_frame) {
+    // Never reuse an explicit video filename for the separate frame download.
+    next.lastFrameArgs = videoTaskArgs("download", taskId, { ...options, last_frame: true, output: undefined });
+  }
+  if (options.draft) {
+    next.renderArgs = ["video", "generate", "--model", options.model, "--draft-task-id", taskId, ...videoRouterArgs(options)];
+    if (options.output_format) next.renderArgs.push("--output-format", options.output_format);
+  }
+  return next;
+}
+
 function videoSubmissionReceipt(task, options, taskId) {
   return {
     kind: "video", taskId, status: task.status ?? "submitted", model: options.model,
     downloadArgs: videoTaskArgs("download", taskId, options),
+    ...videoFollowUps(options, taskId),
     ...(options.__copy_reference_mode ? { copyReferenceMode: options.__copy_reference_mode } : {}),
   };
 }
@@ -1346,13 +1504,6 @@ async function handleVoices(command, deps) {
   });
 }
 
-function extractText(response) {
-  return response?.choices?.[0]?.message?.content
-    ?? response?.output_text
-    ?? response?.text
-    ?? "";
-}
-
 async function writeTextOutput(text, output) {
   if (!output) return undefined;
   output = await expandHomePath(output);
@@ -1370,18 +1521,6 @@ async function expandHomePath(path) {
   const { join } = await import("node:path");
   if (path === "~") return homedir();
   return join(homedir(), path.slice(2));
-}
-
-function redactRequest(request) {
-  return {
-    ...request,
-    headers: Object.fromEntries(
-      Object.entries(request.headers ?? {}).map(([key, value]) => [
-        key,
-        key.toLowerCase() === "authorization" ? "Bearer <redacted>" : value,
-      ]),
-    ),
-  };
 }
 
 async function handleUtility(command, deps) {
@@ -1495,9 +1634,17 @@ async function handleModels(command, deps) {
     verbose: command.options.verbose,
     verboseLog: verboseLogger(deps.stderr, command.options.verbose),
   };
-  // A console override without a router override still answers the model list.
+  const showVideo = command.options.capabilities;
+  if (showVideo && command.options.type && command.options.type !== "video") {
+    throw new Error("--capabilities is available for video models. Use flatkey models --type video --capabilities.");
+  }
   const list = await getModels({ ...options, baseUrl: routerOrigin ?? consoleOrigin });
-  const models = normalizeModels(list, command.options.type);
+  const models = normalizeModels(list, showVideo ? "video" : command.options.type);
+  if (showVideo) {
+    for (const model of models) {
+      model.capabilities = videoCapabilities(model.id);
+    }
+  }
   if (!command.options.pricing) return { models };
   const prices = (await getPublicModelPricing({ ...options, baseUrl: consoleOrigin })).display_pricing ?? {};
   return {
@@ -1540,6 +1687,7 @@ function formatDryRun(result) {
   if (result.previewModel) {
     lines.push(`Preview model: ${result.previewModel}. A live request selects from your account's model list.`);
   }
+  if (result.outputFormat) lines.push(`Local video format: ${result.outputFormat}`);
   if (result.request.body !== undefined) {
     lines.push("Body:");
     lines.push(JSON.stringify(result.request.body, null, 2));
@@ -1554,7 +1702,7 @@ function formatUploadResult(result) {
   return lines.join("\n");
 }
 
-function formatVideoTaskCommand(args) {
+function formatTaskCommand(args) {
   const quoted = args.map((arg) => {
     if (/^[\w./:@+,=~-]+$/.test(arg)) return arg;
     const value = process.platform === "win32" ? arg.replaceAll("'", "''") : arg.replaceAll("'", "'\\''");
@@ -1564,39 +1712,70 @@ function formatVideoTaskCommand(args) {
 }
 
 function formatGenerationResult(result) {
+  const next = [];
+  if (result.kind === "audio" && result.taskId) {
+    const lines = [`Audio task ${result.taskId} (${result.status}).`];
+    if (result.error?.message) lines.push(result.error.message);
+    if (result.downloadArgs) lines.push(`Download when ready: ${formatTaskCommand(result.downloadArgs)}`);
+    for (const item of result.artifacts ?? []) lines.push(`Saved: ${item.path}`);
+    if (result.audio?.length) lines.push(`Audio variants: ${result.audio.length}`);
+    return lines.join("\n");
+  }
+  if (result.lastFrameArgs) next.push(`Download the last frame when ready: ${formatTaskCommand(result.lastFrameArgs)}`);
+  if (result.renderArgs) next.push(`Start a new render after the draft completes: ${formatTaskCommand(result.renderArgs)}`);
   if (result.downloadArgs) {
     return [
       `Video task ${result.taskId} (${result.status}).`,
-      `Download when ready: ${formatVideoTaskCommand(result.downloadArgs)}`,
+      `Download when ready: ${formatTaskCommand(result.downloadArgs)}`,
+      ...next,
     ].join("\n");
   }
-  if (result.kind === "text") {
-    const lines = [result.text || "(empty text)"];
+  if (result.kind === "text" || result.kind === "decision") {
+    const lines = [result.kind === "decision" ? JSON.stringify(result.answers, null, 2) : result.text || "(empty text)"];
     if (result.output) lines.push(`Saved: ${result.output}`);
     return lines.join("\n");
   }
   const artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
-  if (artifacts.length === 0) return `${titleCase(result.kind)} generated. No artifacts returned.`;
-  const lines = [`${titleCase(result.kind)} generated:`];
+  const lines = [artifacts.length ? `${titleCase(result.kind)} generated:` : `${titleCase(result.kind)} generated. No artifacts returned.`];
   for (const artifact of artifacts) {
     if (artifact.path) lines.push(`- Saved: ${artifact.path}`);
     else if (artifact.url) lines.push(`- URL: ${artifact.url}`);
     else lines.push(`- ${JSON.stringify(artifact)}`);
   }
-  return lines.join("\n");
+  return [...lines, ...next].join("\n");
 }
 
 function formatModels(models, pricingGroup) {
   if (models.length === 0) return "No models available.";
+  if (models.some((model) => Object.hasOwn(model, "capabilities"))) {
+    return models.map((model) => {
+      const features = model.capabilities;
+      const title = model.id + (pricingGroup ? "  " + formatPublicRate(model.pricing) : "");
+      if (!features) return title + "  (no dedicated CLI adapter)";
+      const { min, max, values, byResolution } = features.durationSeconds;
+      const seconds = values ? values.join("/") : `${min}-${max}`;
+      const tiers = Object.entries(byResolution ?? {}).map(([tier, times]) => `${tier}: ${times.join("/")}s`);
+      return [
+        title + "  " + features.actions.join(", ") + "  " + features.resolutions.join("/"),
+        `  Generation: ${seconds}s` + (tiers.length ? " (" + tiers.join(", ") + ")" : ""),
+        "  Inputs: " + features.inputs.join(", "),
+        ...(features.httpsOnly ? ["  Remote media requires HTTPS."] : []),
+        ...(features.options.length ? ["  Options: " + features.options.join(" ")] : []),
+        ...(features.routeDependent ? ["  Route-dependent: " + features.routeDependent.join(" ")] : []),
+      ].join("\n");
+    }).join("\n");
+  }
   return [
     `Available models (${models.length}):`,
     formatTable(
-      ["Model", "Type", "Source", "Image CLI", ...(pricingGroup ? ["Public PLG rate (USD)"] : [])],
+      ["Model", "Type", "Source", "CLI", ...(pricingGroup ? ["Public PLG rate (USD)"] : [])],
       models.map((model) => [
         model.id,
         model.type ?? "",
         model.source ?? "",
-        model.type === "image" ? (model.cliSupported ? "supported" : "unsupported") : "",
+        model.type === "video" && !model.cliSupported ? "generic"
+          : model.cliSupported === false ? "unsupported"
+          : model.command ?? model.protocol ?? (model.cliSupported ? "supported" : ""),
         ...(pricingGroup ? [formatPublicRate(model.pricing)] : []),
       ]),
     ),

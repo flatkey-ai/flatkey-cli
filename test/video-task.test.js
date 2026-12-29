@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { planVideoRequest } from "../src/api.js";
 import { main, parseArgv, runCommand } from "../src/cli.js";
+import { VIDEO_MOV, VIDEO_MP4 } from "./fixtures/media.js";
 
 const router = "https://router.test";
 const id = "task_fixture";
@@ -47,19 +48,19 @@ test("video download uses authenticated router content for an existing completed
   const f = await fixture(t, (url) => {
     if (url === statusUrl) return Response.json({ status: "completed", metadata: { url: "https://storage.test/signed" } });
     assert.equal(url, `${statusUrl}/content`);
-    return new Response("video-bytes");
+    return new Response(VIDEO_MP4, { headers: { "content-type": "video/mp4" } });
   });
   const path = join(f.dir, "saved.mp4");
   const result = await f.run("download", id, "-o", path);
   assert.equal(result.taskId, id);
   assert.deepEqual(result.artifacts, [{ path }]);
-  assert.equal(await readFile(path, "utf8"), "video-bytes");
+  assert.deepEqual(await readFile(path), VIDEO_MP4);
   assert.deepEqual(f.calls.map(({ method, authorization }) => [method, authorization]),
     [["GET", "Bearer fixture"], ["GET", "Bearer fixture"]]);
   const concurrent = await Promise.all([f.run("download", id, "--out", f.dir), f.run("download", id, "--out", f.dir)]);
   const paths = concurrent.map((download) => download.artifacts[0].path).sort();
   assert.deepEqual(paths, [join(f.dir, "video-01.mp4"), join(f.dir, "video-02.mp4")]);
-  for (const path of paths) assert.equal(await readFile(path, "utf8"), "video-bytes");
+  for (const path of paths) assert.deepEqual(await readFile(path), VIDEO_MP4);
 });
 
 test("downloading unfinished or failed tasks reports their state without writing a file", async (t) => {
@@ -246,7 +247,7 @@ test("--no-wait returns the accepted video generate or copy task without polling
         assert.equal(new Headers(init.headers).get("authorization"), "Bearer recovery-credential");
         if (url === statusUrl) return Response.json({ status: "completed" });
         assert.equal(url, `${statusUrl}/content`);
-        return new Response("finished");
+        return new Response(VIDEO_MP4, { headers: { "content-type": "video/mp4" } });
       },
     });
     assert.equal(resumed.artifacts[0].path, action === "generate" ? output : join(f.dir, "video-01.mp4"));
@@ -266,13 +267,57 @@ test("--no-wait returns the accepted video generate or copy task without polling
   assert.deepEqual(human.calls.map(({ method }) => method), ["POST"]);
 });
 
+test("draft and last-frame commands preserve the router and never overwrite a video or include credentials", async (t) => {
+  const f = await fixture(t, () => Response.json({ id, status: "queued" }));
+  const args = ["generate", "--model", "seedance-2.5", "--prompt", "test"];
+  const draft = await f.run(...args, "--draft", "--no-wait", "-o", "draft.mp4");
+  assert.deepEqual(draft.renderArgs, ["video", "generate", "--model", "seedance-2.5", "--draft-task-id", id, "--base-url", router]);
+  const final = await runCommand(parseArgv([...draft.renderArgs, "--dry-run"]), f.deps);
+  assert.deepEqual(final.request.body.content, [{ type: "draft_task", draft_task: { id } }]);
+  const video = await f.run(...args, "--return-last-frame", "--allow-route-dependent", "--no-wait", "-o", "video.mp4");
+  assert.deepEqual(video.lastFrameArgs, ["video", "download", "--task-id", id, "--base-url", router, "--last-frame"]);
+  assert.equal(video.downloadArgs.includes("--last-frame"), false);
+  assert.equal((await runCommand(parseArgv([...video.lastFrameArgs, "--dry-run"]), f.deps)).request.url, statusUrl + "/last-frame");
+  assert.deepEqual(f.calls.map(({ method }) => method), ["POST", "POST"]);
+
+  const sync = await fixture(t, () => Response.json({
+    id, status: "completed", data: [{ b64_json: VIDEO_MP4.toString("base64") }],
+  }));
+  let stdout = "";
+  await main(["video", ...args, "--draft", "--api-key", "fixture", "--out", sync.dir], {
+    ...sync.deps, stdout: { write: (value) => { stdout += value; } }, stderr: { write() {} },
+  });
+  assert.match(stdout, /flatkey video generate --model seedance-2.5 --draft-task-id task_fixture/);
+  assert.doesNotMatch(stdout, /--api-key/);
+  assert.equal(sync.calls.filter(({ method }) => method === "POST").length, 1);
+});
+
+test("original-format downloads preserve QuickTime bytes and filenames", async (t) => {
+  const f = await fixture(t, (url) => {
+    if (url === statusUrl) return Response.json({ id, status: "completed" });
+    assert.equal(url, statusUrl + "/content");
+    return new Response(VIDEO_MOV, { headers: { "Content-Type": "video/quicktime; charset=binary" } });
+  });
+  const first = await f.run("download", id, "--output-format", "original", "--out", f.dir);
+  assert.equal(first.artifacts[0].path, join(f.dir, "video-01.mov"));
+  const second = await f.run("download", id, "--output-format", "original", "--out", f.dir);
+  assert.equal(second.artifacts[0].path, join(f.dir, "video-02.mov"));
+  const named = join(f.dir, "my-take.mov");
+  const result = await f.run("download", id, "--output-format", "original", "-o", named);
+  assert.equal(result.artifacts[0].path, named);
+  assert.deepEqual(await readFile(named), VIDEO_MOV);
+  assert.ok(f.calls.every(({ method }) => method === "GET"));
+});
+
 test("--no-wait saves synchronous results and returns immediate failures", async (t) => {
-  const sync = await fixture(t, () => Response.json({ id, status: "completed", data: [{ b64_json: "bXA0" }] }));
+  const sync = await fixture(t, () => Response.json({
+    id, status: "completed", data: [{ b64_json: VIDEO_MP4.toString("base64") }],
+  }));
   const output = join(sync.dir, "result.mp4");
   const result = await sync.run("generate", "--model", "seedance2", "--prompt", "test", "--no-wait=true", "--output", output);
   assert.deepEqual(result.artifacts, [{ path: output }]);
   assert.equal(result.downloadArgs, undefined);
-  assert.equal(await readFile(output, "utf8"), "mp4");
+  assert.deepEqual(await readFile(output), VIDEO_MP4);
   const denied = await fixture(t, () => Response.json({ data: { id, status: "failed", error: { message: "render failed" } } }));
   await assert.rejects(denied.run("generate", "--model", "seedance2", "--prompt", "test", "--no-wait"), (error) => {
     assert.equal(error.taskId, id);
@@ -290,7 +335,7 @@ test("generated video authenticates only the matching router content download", 
     const f = await fixture(t, (url, init) => {
       if (init.method === "POST") return Response.json({ id, status: "queued" });
       if (url === statusUrl) return Response.json({ status: "completed", ...(signed && { url: external }) });
-      return new Response("mp4");
+      return new Response(VIDEO_MP4, { headers: { "content-type": "video/mp4" } });
     });
     await f.run("generate", "--model", "seedance2", "--prompt", "test", "--out", f.dir);
     assert.deepEqual(f.calls.at(-1), {
@@ -315,7 +360,7 @@ test("video plans reject inputs that their model transport would silently discar
   const url = "https://storage.test/ref.mp4";
   const frame = "https://storage.test/frame.png";
   const grok = "grok-imagine-video";
-  for (const [input, value, role] of [["--video-url", url, "reference video"], ["--first-frame-url", frame, "first frame"], ["--last-frame", "end.png", "last frame"]]) {
+  for (const [input, value, role] of [["--video-url", url, "reference video"], ["--last-frame", "end.png", "last frame"]]) {
     const f = await fixture(t, () => { throw new Error("unexpected request"); });
     await assert.rejects(f.run("generate", "--model", grok, input, value), new RegExp(role, "i"));
     assert.equal(f.calls.length, 0);
@@ -330,10 +375,9 @@ test("video plans reject inputs that their model transport would silently discar
     return true;
   });
   assert.deepEqual(account.calls.map(({ method }) => method), ["GET"]);
-  assert.throws(() => planVideoRequest({ model: grok, image_url: [frame, frame] }), /one reference image/i);
-  assert.deepEqual(planVideoRequest({ model: grok, image_url: frame }).body.images, [frame]);
-  for (const model of ["seedance-2-5-pro", "MiniMax-H3"]) {
-    const request = planVideoRequest({ model, video_url: url, first_frame_url: frame });
-    assert.deepEqual(request.body.content.map(({ role }) => role), ["first_frame", "reference_video"]);
-  }
+  assert.deepEqual(planVideoRequest({ model: grok, image_url: [frame, frame] }).body.reference_images, [{ url: frame }, { url: frame }]);
+  assert.deepEqual(planVideoRequest({ model: grok, first_frame_url: frame }).body.image, { url: frame });
+  assert.throws(() => planVideoRequest({ model: "MiniMax-H3", prompt: "clip", video_url: url, first_frame_url: frame }), /mutually exclusive/);
+  const request = planVideoRequest({ model: "seedance-2-5-pro", video_url: url, first_frame_url: frame });
+  assert.deepEqual(request.body.content.map(({ role }) => role), ["first_frame", "reference_video"]);
 });

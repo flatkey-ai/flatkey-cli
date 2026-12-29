@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { withCliRequestHeaders } from "./requestHeaders.js";
 import { imageModelFamily, PREFERRED_MEDIA_MODELS } from "./models.js";
+import { buildVideoRequest } from "./video/request.js";
+import { buildTextRequest } from "./text.js";
 
 export const DEFAULT_BASE_URL = "https://router.flatkey.ai";
 export const DEFAULT_CONSOLE_URL = "https://console.flatkey.ai";
@@ -55,7 +57,7 @@ export function planImageRequest(options) {
     throw new Error(`--watermark is only supported by Seedream models, not ${model}.`);
   }
   const mediaInputs = orderedMediaInputs(options);
-  assertReferenceLimits(mediaInputs, "image", model);
+  if (mediaInputs.length > 5) throw new Error("Too many reference images for flatkey image generate: maximum 5.");
   if (mediaInputs.some((entry) => entry.kind === "video")) {
     throw new Error("Image models only accept image inputs.");
   }
@@ -66,7 +68,7 @@ export function planImageRequest(options) {
       model,
       prompt: options.prompt,
       size: options.size,
-      n: parseOptionalInteger(options.n),
+      n: parseOptionalPositiveInteger(options.n, "--n"),
       quality: options.quality,
       // Animated GIF output and its frame controls are gpt-image-2.6 features.
       output_format: validateOptionalValue(
@@ -86,6 +88,13 @@ export function planImageRequest(options) {
       response_format: responseFormat,
       temp_url: tempUrl ?? true,
     });
+    if (payload.frame_count !== undefined || payload.frame_duration_ms !== undefined) {
+      if (payload.output_format !== "gif") throw new Error("Frame controls require --output-format gif.");
+      if (payload.frame_count < 2 || payload.frame_count > 16) throw new Error("Invalid frame count. Use 2 to 16 frames.");
+      if (payload.frame_duration_ms < 20 || payload.frame_duration_ms > 2000) {
+        throw new Error("Invalid frame duration. Use 20 to 2000 milliseconds.");
+      }
+    }
     if (mediaInputs.length === 0) {
       return planJsonPost(options, "/v1/images/generations", payload);
     }
@@ -123,7 +132,10 @@ export function planImageRequest(options) {
           })),
         ],
       }],
-      ...(options.size === undefined ? {} : { generationConfig: geminiImageSize(options.size) }),
+      generationConfig: {
+        responseModalities: ["TEXT", "IMAGE"],
+        ...(options.size === undefined ? {} : { imageConfig: geminiImageSize(options.size) }),
+      },
       temp_url: true,
     },
   });
@@ -194,8 +206,8 @@ function geminiImageSize(size) {
   const value = String(size).trim().toUpperCase();
   const tiers = ["1K", "2K", "4K"];
   const ratios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
-  if (tiers.includes(value)) return { responseModalities: ["TEXT", "IMAGE"], imageConfig: { imageSize: value } };
-  if (ratios.includes(value)) return { responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: value } };
+  if (tiers.includes(value)) return { imageSize: value };
+  if (ratios.includes(value)) return { aspectRatio: value };
   throw new Error(`Invalid Gemini --size: ${size}. Use 1K, 2K, 4K or a supported aspect ratio.`);
 }
 
@@ -242,68 +254,8 @@ export function getVideo(options, taskId) {
 
 export function planVideoRequest(options) {
   const model = options.model ?? PREFERRED_MEDIA_MODELS.video[0];
-  const mediaInputs = orderedMediaInputs(options);
-  assertReferenceLimits(mediaInputs, "video", model);
-  const supportsRoles = isSeedanceModel(model) || isMiniMaxModel(model);
-  if (mediaInputs.some((entry) => entry.kind === "video" && ["first_frame", "last_frame"].includes(videoInputRole(entry)))) {
-    throw new Error("Video first-frame and last-frame inputs must be images.");
-  }
-  if (!supportsRoles) {
-    const unsupported = mediaInputs.find((entry) => videoInputRole(entry) !== "reference_image" || entry.kind === "video");
-    if (unsupported) {
-      const role = videoInputRole(unsupported).replaceAll("_", " ");
-      throw new FlatkeyError(`The CLI cannot send ${role} inputs with video model ${model}.`, { code: "unsupported_video_input" });
-    }
-    if (/(?:^|\/)grok-imagine-video(?:$|[-.])/i.test(model) && mediaInputs.length > 1) {
-      throw new FlatkeyError(`Video model ${model} accepts one reference image through this CLI request.`, { code: "unsupported_video_input" });
-    }
-  }
-  const imageUrls = mediaInputs
-    .filter((entry) => entry.kind !== "video")
-    .map((entry) => entry.url);
-  const ratio = validateOptionalValue(
-    optionValue(options, "ratio", "aspect")
-      ?? (isMiniMaxModel(model) ? "16:9" : isSeedance25Model(model) ? "adaptive" : undefined),
-    ["16:9", "9:16", "4:3", "3:4", "21:9", "1:1", "adaptive"],
-    "ratio",
-  );
-  if (isSeedance25Model(model) && ratio !== "adaptive"
-    && mediaInputs.some((entry) => videoInputRole(entry) === "first_frame")) {
-    throw new Error("Seedance 2.5 first-frame input requires an adaptive ratio. Omit --ratio or use --ratio adaptive.");
-  }
-  const resolution = validateOptionalValue(
-    options.resolution ?? (isMiniMaxModel(model) ? "768P" : undefined),
-    isMiniMaxModel(model) ? ["768P", "2K"] : ["480p", "720p", "1080p"],
-    "resolution",
-  );
-  const basePayload = cleanObject({
-    model,
-    prompt: options.prompt,
-    // Clips are billed by the second. MiniMax H3 needs a length, and the router refuses
-    // Seedance's -1 ("let the model choose") because such a clip has no price.
-    duration: options.duration === undefined && (isMiniMaxModel(model) || isSeedance25Model(model))
-      ? 5
-      : parseOptionalFloat(options.duration),
-    aspect: ratio,
-    ratio,
-    resolution,
-    quality: resolution,
-    fps: parseOptionalInteger(options.fps),
-    generate_audio: parseOptionalBoolean(options.generate_audio) ?? true,
-    omni_reference_task_type: isSeedance25Model(model) && mediaInputs.some((entry) => ["reference_video", "reference_image"].includes(videoInputRole(entry)))
-      ? "auto"
-      : undefined,
-    temp_url: true,
-    images: !isSeedanceModel(model) && imageUrls.length > 0 ? imageUrls : undefined,
-  });
-  const content = supportsRoles ? buildSeedanceContent(options, mediaInputs) : [];
-  if (content.length > 0) {
-    return planJsonPost(options, videoGenerationPath(model), cleanObject({
-      ...basePayload,
-      content,
-    }));
-  }
-  return planJsonPost(options, "/v1/video/generations", basePayload);
+  const { path, body } = buildVideoRequest({ ...options, model }, orderedMediaInputs(options));
+  return planJsonPost(options, path, body);
 }
 
 export function planVideoStatusRequest(options, taskId) {
@@ -311,7 +263,8 @@ export function planVideoStatusRequest(options, taskId) {
 }
 
 export function planVideoContentRequest(options, taskId) {
-  return planRequest(options, `/v1/videos/${encodeURIComponent(taskId)}/content`);
+  const asset = options.last_frame === true ? "last-frame" : "content";
+  return planRequest(options, `/v1/videos/${encodeURIComponent(taskId)}/${asset}`);
 }
 
 export async function fetchVideoContent(options, taskId) {
@@ -373,9 +326,15 @@ export function generateText(options) {
 }
 
 export function planTextRequest(options) {
-  return planJsonPost(options, "/v1/chat/completions", {
-    model: options.model ?? "gpt-5.5",
-    messages: [{ role: "user", content: options.prompt }],
+  const { path, protocol, headers, body } = buildTextRequest(options);
+  return planRequest(options, path, {
+    method: "POST",
+    headers: {
+      ...jsonHeaders(options.apiKey),
+      ...headers,
+      ...(protocol === "gemini" ? { "x-goog-api-key": options.apiKey } : {}),
+    },
+    body,
   });
 }
 
@@ -399,6 +358,7 @@ export function getPublicModelPricing(options) {
 export async function createDeviceAuthorization(options) {
   return requestJson({
     ...options,
+    omitLogBodies: true,
     baseUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
   }, "/api/cli/device_authorizations", {
     method: "POST",
@@ -413,6 +373,7 @@ export async function createDeviceAuthorization(options) {
 export async function pollDeviceAuthorization(options) {
   return requestJson({
     ...options,
+    omitLogBodies: true,
     baseUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
   }, "/api/cli/device_authorizations/token", {
     method: "POST",
@@ -434,7 +395,7 @@ function planJsonPost(options, path, payload) {
   });
 }
 
-function planRequest(options, path, init = {}) {
+export function planRequest(options, path, init = {}) {
   return {
     url: buildUrl(options.baseUrl, path),
     method: init.method ?? "GET",
@@ -443,7 +404,7 @@ function planRequest(options, path, init = {}) {
   };
 }
 
-async function requestJsonFromPlan(options, plan) {
+export async function requestJsonFromPlan(options, plan) {
   const request = {
     method: plan.method,
     headers: plan.headers,
@@ -552,7 +513,7 @@ function logRequest(options, url, request) {
       : request.body;
   options.verboseLog?.(`-> ${request.method} ${url.replace(/([?&]key=)[^&]*/ig, "$1<redacted>")}`);
   options.verboseLog?.(`headers: ${JSON.stringify(safeHeaders)}`);
-  if (safeBody !== undefined) {
+  if (!options.omitLogBodies && safeBody !== undefined) {
     options.verboseLog?.(`body: ${safeBody}`);
   }
 }
@@ -563,15 +524,19 @@ function logResponse(options, response) {
 }
 
 function logResponseBody(options, body) {
-  if (!options?.verbose) return;
+  if (!options?.verbose || options.omitLogBodies) return;
   options.verboseLog?.(`response: ${truncateLogValue(JSON.stringify(body))}`);
+}
+
+export function redactRequest(request) {
+  return { ...request, headers: redactHeaders(request.headers) };
 }
 
 function redactHeaders(headers) {
   return Object.fromEntries(Object.entries(headers ?? {}).map(([key, value]) => [
     key,
     key.toLowerCase() === "authorization" ? "Bearer <redacted>"
-      : key.toLowerCase() === "x-goog-api-key" ? "<redacted>" : `${value}`,
+      : ["x-goog-api-key", "x-api-key"].includes(key.toLowerCase()) ? "<redacted>" : `${value}`,
   ]));
 }
 
@@ -613,8 +578,8 @@ function parseOptionalInteger(value) {
 
 function parseOptionalPositiveInteger(value, name) {
   if (value === undefined) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 1) {
+  const parsed = Number(value);
+  if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(parsed) || parsed < 1) {
     throw new Error(`Invalid ${name}: ${value}. Expected a positive integer.`);
   }
   return parsed;
@@ -645,43 +610,6 @@ function validateOptionalValue(value, allowed, name) {
   throw new Error(`Invalid ${name}: ${value}. Allowed values: ${allowed.join(", ")}`);
 }
 
-function isSeedanceModel(model) {
-  return /seedance/i.test(model);
-}
-
-function isMiniMaxModel(model) {
-  return /^minimax-h3$/i.test(model);
-}
-
-function videoGenerationPath(model) {
-  // Seedance keeps text, image, and video-reference content on /v1/videos.
-  // The legacy route does not reliably fetch video references upstream.
-  if (isSeedanceModel(model)) return "/v1/videos";
-  return "/v1/video/generations";
-}
-
-function videoInputRole(entry) {
-  if (entry.role) return entry.role;
-  const name = entry.name?.replace(/_url$/, "");
-  if (name === "first_frame" || name === "last_frame") return name;
-  return entry.kind === "video" ? "reference_video" : "reference_image";
-}
-
-function buildSeedanceContent(options, mediaInputs = orderedMediaInputs(options)) {
-  const content = [];
-  if (options.prompt !== undefined) {
-    content.push({ type: "text", text: options.prompt });
-  }
-  for (const entry of mediaInputs) {
-    if (entry.kind === "video") {
-      content.push({ type: "video_url", video_url: { url: entry.url }, role: videoInputRole(entry) });
-      continue;
-    }
-    content.push({ type: "image_url", image_url: { url: entry.url }, role: videoInputRole(entry) });
-  }
-  return content;
-}
-
 function arrayOption(value) {
   if (value === undefined) return [];
   return Array.isArray(value) ? value : [value];
@@ -691,23 +619,6 @@ function cleanObject(value) {
   return Object.fromEntries(
     Object.entries(value).filter(([, entry]) => entry !== undefined),
   );
-}
-
-function assertReferenceLimits(mediaInputs, kind, model) {
-  const imageInputs = mediaInputs.filter((entry) => entry.kind !== "video");
-  const videoInputs = mediaInputs.filter((entry) => entry.kind === "video");
-  if (isSeedance25Model(model)) {
-    if (imageInputs.length > 30) {
-      throw new Error(`Too many reference images for flatkey ${kind} generate with Seedance 2.5: maximum 30.`);
-    }
-    if (videoInputs.length > 10) {
-      throw new Error(`Too many reference videos for flatkey ${kind} generate with Seedance 2.5: maximum 10.`);
-    }
-    return;
-  }
-  if (imageInputs.length > 5) {
-    throw new Error(`Too many reference images for flatkey ${kind} generate: maximum 5.`);
-  }
 }
 
 function orderedMediaInputs(options) {
@@ -737,18 +648,16 @@ function orderedMediaInputs(options) {
   push("last_frame", options.last_frame, "image", "last_frame");
   push("last_frame_url", options.last_frame_url, "image", "last_frame");
   push("video_url", options.video_url, "video", "reference_video");
+  push("audio_url", options.audio_url, "audio", "reference_audio");
   return legacy;
 }
 
 function inferMediaKindFromName(name, value) {
   const lowerName = String(name ?? "").toLowerCase();
   if (lowerName.includes("video")) return "video";
+  if (lowerName === "audio_url") return "audio";
   if (typeof value === "string" && /\.(mp4|mov)$/i.test(value)) return "video";
   return "image";
-}
-
-function isSeedance25Model(model) {
-  return String(model ?? "").toLowerCase().replaceAll(/[-_.]/g, "").includes("seedance25");
 }
 
 async function readJson(response) {

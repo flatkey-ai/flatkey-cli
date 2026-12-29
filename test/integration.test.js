@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { VIDEO_MP4 } from "./fixtures/media.js";
 
 const BIN = fileURLToPath(new URL("../bin/flatkey.js", import.meta.url));
 
@@ -26,7 +27,7 @@ test("runs generation and utility commands in json mode", async (t) => {
         response.end(JSON.stringify({ data: [{ url: `${baseUrl}/video.mp4` }] }));
       } else if (request.url === "/video.mp4") {
         response.setHeader("content-type", "video/mp4");
-        response.end("video-file");
+        response.end(VIDEO_MP4);
       } else if (request.url === "/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL") {
         response.setHeader("content-type", "audio/mpeg");
         response.end("audio-file");
@@ -75,7 +76,7 @@ test("runs generation and utility commands in json mode", async (t) => {
   assert.deepEqual(JSON.parse(image.stdout).artifacts, [{ url: "https://cdn.test/image.png" }]);
   const videoPath = join(cwd, JSON.parse(video.stdout).artifacts[0].path);
   assert.match(videoPath, /video-01\.mp4$/);
-  assert.equal(await readFile(videoPath, "utf8"), "video-file");
+  assert.deepEqual(await readFile(videoPath), VIDEO_MP4);
   assert.equal(JSON.parse(audio.stdout).artifacts.length, 1);
   const audioPath = join(cwd, JSON.parse(audio.stdout).artifacts[0].path);
   assert.match(audioPath, /audio-01\.mp3$/);
@@ -88,7 +89,7 @@ test("runs generation and utility commands in json mode", async (t) => {
   assert.equal(Object.prototype.hasOwnProperty.call(JSON.parse(status.stdout), "userId"), false);
   assert.deepEqual(JSON.parse(models.stdout).models, [
     { id: "gemini-2.5-flash-image", type: "image", source: "remote", cliSupported: true },
-    { id: "seedance2", type: "video", source: "remote" },
+    { id: "seedance2", type: "video", source: "remote", cliSupported: true },
   ]);
   assert.deepEqual(JSON.parse(voices.stdout).voices, [{ voice_id: "voice-123", name: "Rachel" }]);
   assert.equal(image.stderr, "");
@@ -113,7 +114,7 @@ test("formats command output as human text by default", async (t) => {
         response.end(JSON.stringify({ data: [{ url: `${baseUrl}/video.mp4` }] }));
       } else if (request.url === "/video.mp4") {
         response.setHeader("content-type", "video/mp4");
-        response.end("video-file");
+        response.end(VIDEO_MP4);
       } else {
         response.statusCode = 404;
         response.end(JSON.stringify({ error: { message: "not found" } }));
@@ -161,7 +162,7 @@ test("video generation increments default output filenames across runs", async (
         response.end(JSON.stringify({ data: [{ url: `${baseUrl}/video.mp4` }] }));
       } else if (request.url === "/video.mp4") {
         response.setHeader("content-type", "video/mp4");
-        response.end("video-file");
+        response.end(VIDEO_MP4);
       } else {
         response.setHeader("content-type", "application/json");
         response.statusCode = 404;
@@ -183,8 +184,8 @@ test("video generation increments default output filenames across runs", async (
 
   assert.match(firstPath, /video-01\.mp4$/);
   assert.match(secondPath, /video-02\.mp4$/);
-  assert.equal(await readFile(firstPath, "utf8"), "video-file");
-  assert.equal(await readFile(secondPath, "utf8"), "video-file");
+  assert.deepEqual(await readFile(firstPath), VIDEO_MP4);
+  assert.deepEqual(await readFile(secondPath), VIDEO_MP4);
 });
 
 test("credits and status normalize missing token API errors", async (t) => {
@@ -229,9 +230,9 @@ test("dry-run returns planned request without calling network", async () => {
   assert.equal(payload.kind, "video");
   assert.equal(payload.request.url, "https://router.flatkey.ai/v1/videos");
   assert.equal(payload.request.body.ratio, "21:9");
-  assert.equal(payload.request.body.aspect, "21:9");
+  assert.equal(payload.request.body.aspect, undefined);
   assert.equal(payload.request.body.resolution, "1080p");
-  assert.equal(payload.request.body.quality, "1080p");
+  assert.equal(payload.request.body.quality, undefined);
   assert.equal(result.stderr, "");
 });
 
@@ -317,7 +318,7 @@ test("generation commands write explicit output files", async (t) => {
         }));
       } else if (request.url === "/video.mp4") {
         response.setHeader("content-type", "video/mp4");
-        response.end("video-file");
+        response.end(VIDEO_MP4);
       } else {
         response.setHeader("content-type", "application/json");
         response.statusCode = 404;
@@ -381,7 +382,7 @@ test("generation commands write explicit output files", async (t) => {
   assert.equal(JSON.parse(image.stdout).response.data[0].b64_json, "<artifact omitted>");
   assert.doesNotMatch(image.stdout, /aW1hZ2UtZmlsZQ==/);
   assert.deepEqual(JSON.parse(video.stdout).artifacts, [{ path: videoOutput }]);
-  assert.equal(await readFile(videoOutput, "utf8"), "video-file");
+  assert.deepEqual(await readFile(videoOutput), VIDEO_MP4);
   assert.deepEqual(JSON.parse(audio.stdout).artifacts, [{ path: audioOutput }]);
   assert.equal(await readFile(audioOutput, "utf8"), "audio-file");
   assert.equal(JSON.parse(text.stdout).output, textOutput);
@@ -441,6 +442,71 @@ test("a semantic image rejection retains the successful HTTP response's request 
   assert.equal(error.code, "image_generation_blocked");
   assert.equal(error.finishReason, "SAFETY");
   assert.equal(error.requestId, "req-safety");
+});
+
+test("new PLG routes return usable files and task IDs from the installed CLI interface", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "flatkey-plg-"));
+  const calls = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString();
+    calls.push({ url: request.url, headers: request.headers, raw });
+    const json = value => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+    switch (request.url) {
+      case "/v1/messages":
+        return json({ content: [{ type: "thinking", thinking: "internal" }, { type: "text", text: "headline" }] });
+      case "/v1beta/models/gemini-3.8-flash:generateContent":
+        return json({ candidates: [{ content: { parts: [{ thought: true, text: "omit" }, { text: "answer" }] } }] });
+      case "/v1beta/models/gemini-nano-banana-3:generateContent":
+        return json({ candidates: [{ content: { parts: [{ inlineData: {
+          mimeType: "image/png", data: Buffer.from("picture").toString("base64"),
+        } }] } }] });
+      case "/v1/video-to-music":
+        return json({ task_id: "task_score", status: "processing" });
+      case "/v1/video-to-music/task_score":
+        return json({ task_id: "task_score", status: "completed", audio: [
+          { content_type: "audio/wav" }, { content_type: "audio/wav" },
+        ] });
+      case "/v1/video-to-music/task_score/content?variant=1":
+        return response.writeHead(200, { "Content-Type": "audio/wav" }).end("RIFF-fixture");
+      default:
+        return response.writeHead(404).end("{}");
+    }
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await rm(cwd, { recursive: true, force: true });
+  });
+  await listen(server);
+  const base = "http://127.0.0.1:" + server.address().port;
+  const run = async (...args) => JSON.parse((await runCli([...args,
+    "--base-url", base, "--api-key", "fixture", "--json"], { cwd })).stdout);
+  const glm = await run("text", "generate", "--model", "glm-5.4", "--prompt", "write", "--max-tokens", "88");
+  assert.equal(glm.text, "headline");
+  assert.equal(JSON.parse(calls.at(-1).raw).max_tokens, 88);
+  assert.equal(calls.at(-1).headers["anthropic-version"], "2023-06-01");
+  const gemini = await run("text", "generate", "--model", "gemini-3.8-flash", "--prompt", "write", "-o", "report.txt");
+  assert.equal(gemini.text, "answer");
+  assert.equal(await readFile(join(cwd, "report.txt"), "utf8"), "answer");
+  assert.equal(calls.at(-1).headers["x-goog-api-key"], "fixture");
+  const image = await run("image", "generate", "--model", "gemini-nano-banana-3", "--prompt", "draw", "-o", "hero.png");
+  assert.equal(await readFile(join(cwd, image.artifacts[0].path), "utf8"), "picture");
+  assert.deepEqual(JSON.parse(calls.at(-1).raw).generationConfig.responseModalities, ["TEXT","IMAGE"]);
+  const receipt = await run("audio", "music", "--model", "sonilo-video-to-music",
+    "--duration", "12.5", "--variants", "2", "--video-url", "https://example.org/clip.mp4",
+    "--output-format", "wav", "--no-wait");
+  assert.equal(receipt.taskId, "task_score");
+  assert.match(calls.at(-1).headers["content-type"], /^multipart\/form-data; boundary=/);
+  assert.match(calls.at(-1).raw, /name="duration_seconds"\r\n\r\n12\.5/);
+  assert.equal((await run("audio", "status", receipt.taskId)).status, "succeeded");
+  const file = await run(...receipt.downloadArgs, "--variant", "1");
+  assert.equal(file.artifacts.length, 1);
+  assert.match(file.artifacts[0].path, /\.wav$/);
+  assert.equal(await readFile(join(cwd, file.artifacts[0].path), "utf8"), "RIFF-fixture");
+  assert.equal(calls.filter(call => call.url === "/v1/video-to-music").length, 1);
+  assert.ok(calls.every(call => !call.url.includes("fixture")));
 });
 
 test("onboard without api key points user to key creation", async () => {

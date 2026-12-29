@@ -1,9 +1,10 @@
-import { mkdir, open, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, join } from "node:path";
 
 import { FlatkeyError, getResponseMetadata, responseError } from "./api.js";
 import { CLI_REQUEST_HEADERS } from "./requestHeaders.js";
+import { videoOutputFormat } from "./video/shared.js";
 
 const DEFAULT_EXTENSIONS = {
   audio: "mp3",
@@ -16,20 +17,28 @@ const MIME_EXTENSIONS = {
   "audio/flac": "flac",
   "audio/mpeg": "mp3",
   "audio/mp3": "mp3",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
   "audio/wav": "wav",
   "image/gif": "gif",
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
   "video/mp4": "mp4",
+  "video/quicktime": "mov",
 };
 
 const FORMAT_EXTENSIONS = {
+  mp3: "mp3",
+  m4a: "m4a",
+  wav: "wav",
   gif: "gif",
   jpeg: "jpg",
   jpg: "jpg",
   png: "png",
   webp: "webp",
+  mov: "mov",
+  mp4: "mp4",
 };
 
 export async function persistArtifacts({
@@ -38,10 +47,12 @@ export async function persistArtifacts({
   outDir = "flatkey-output",
   output,
   format,
+  videoTools,
   downloadRemote = false,
   fetch: fetchImpl = fetch,
 }) {
   output = expandHomePath(output);
+  const video = kind === "video" ? { format: videoOutputFormat(format, output), tools: videoTools } : undefined;
   const items = kind === "image" ? extractImageItems(response) : extractItems(response);
   const artifacts = [];
   const extension = artifactExtension({ kind, format });
@@ -56,6 +67,7 @@ export async function persistArtifacts({
       output,
       index: index + startIndex,
       extension: kind === "image" ? item.extension ?? extension : extension,
+      video,
       downloadRemote,
       fetchImpl,
     });
@@ -85,8 +97,9 @@ function expandHomePath(path) {
   return path;
 }
 
-async function persistItem({ kind, item, outDir, output, index, extension, downloadRemote, fetchImpl }) {
-  const location = { kind, outDir, output, index, extension };
+async function persistItem({ kind, item, outDir, output, index, extension, video, downloadRemote, fetchImpl }) {
+  const location = { kind, outDir, output, index, extension, video };
+  if (kind === "audio" && Buffer.isBuffer(item.data)) return writeLocalArtifact(location, item.data);
   const dataUrl = getString(item, ["url", "video_url", "data_url", "dataUrl", "temp_url"]);
   if (dataUrl?.startsWith("data:")) {
     const parsed = parseDataUrl(dataUrl);
@@ -94,7 +107,8 @@ async function persistItem({ kind, item, outDir, output, index, extension, downl
   }
   if (dataUrl?.startsWith("http://") || dataUrl?.startsWith("https://")) {
     if (output || downloadRemote) {
-      const bytes = await downloadArtifact({ url: dataUrl, fetchImpl });
+      const { bytes, mime } = await downloadArtifact({ kind, url: dataUrl, fetchImpl });
+      if (!video && mime?.startsWith(kind + "/") && MIME_EXTENSIONS[mime]) location.extension = MIME_EXTENSIONS[mime];
       return writeLocalArtifact(location, bytes);
     }
     return { url: dataUrl };
@@ -109,9 +123,36 @@ async function persistItem({ kind, item, outDir, output, index, extension, downl
 }
 
 async function writeLocalArtifact(location, bytes) {
+  if (location.video) {
+    const { prepareVideoOutput } = await import("./video/output.js");
+    const prepared = await prepareVideoOutput(bytes, location.video.format, location.video.tools);
+    bytes = prepared.bytes;
+    location.extension = prepared.extension;
+    if (location.output) {
+      const suffix = extname(location.output).toLowerCase();
+      if (suffix && suffix !== "." + prepared.extension) {
+        throw new FlatkeyError(`The original video is a .${prepared.extension} file. The requested extension ${suffix} does not match.`, {
+          code: "video_output_extension_mismatch",
+        });
+      }
+      if (!suffix) location.output += "." + prepared.extension;
+    }
+  }
   if (location.output) {
     const path = artifactPath(location);
-    await writeFile(path, bytes);
+    if (location.video) {
+      // Publish only a complete file, including when replacing a previous export.
+      const temp = await mkdtemp(join(dirname(path), ".flatkey-save-"));
+      try {
+        const staged = join(temp, "video");
+        await writeFile(staged, bytes, { flag: "wx" });
+        await rename(staged, path);
+      } finally {
+        await rm(temp, { recursive: true, force: true });
+      }
+    } else {
+      await writeFile(path, bytes);
+    }
     return { path };
   }
 
@@ -136,7 +177,7 @@ async function writeLocalArtifact(location, bytes) {
   }
 }
 
-async function downloadArtifact({ url, fetchImpl }) {
+async function downloadArtifact({ kind, url, fetchImpl }) {
   let response;
   try {
     response = await fetchImpl(url, { headers: CLI_REQUEST_HEADERS });
@@ -155,7 +196,22 @@ async function downloadArtifact({ url, fetchImpl }) {
       code: "artifact_download_failed",
     });
   }
-  return Buffer.from(await response.arrayBuffer());
+  const mime = response.headers?.get?.("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (kind === "image" && invalidImageDownload(bytes, mime)) {
+    throw responseError(response, undefined, {
+      message: "The download returned no usable image.",
+      code: "artifact_download_failed",
+    });
+  }
+  return { bytes, mime };
+}
+
+function invalidImageDownload(bytes, mime) {
+  if (!bytes.length || mime === "text/html" || mime === "application/xhtml+xml" || /[+/]json$/.test(mime)) return true;
+  // A CDN can return an error page with HTTP 200 and the original image MIME type.
+  const prefix = bytes.toString("utf8", 0, 256).trimStart();
+  return /^(?:\{|\[|<!doctype\s+html\b|<(?:html|head|body|error)\b)/i.test(prefix);
 }
 
 const BLOCKED_IMAGE_REASONS = new Set([
@@ -228,11 +284,12 @@ function imageArtifact(item) {
 }
 
 function extractItems(response) {
-  if (Array.isArray(response?.data)) return response.data;
-  if (Array.isArray(response?.artifacts)) return response.artifacts;
-  if (Array.isArray(response?.content)) return response.content;
+  for (const group of [response?.data, response?.artifacts, response?.content]) {
+    if (Array.isArray(group) && group.length) return group;
+  }
   if (Array.isArray(response?.candidates)) {
-    return response.candidates.flatMap((candidate) => candidate.content?.parts ?? []);
+    const parts = response.candidates.flatMap((candidate) => candidate?.content?.parts ?? []);
+    if (parts.length) return parts;
   }
   if (typeof response?.temp_url === "string") return [{ url: response.temp_url }];
   if (typeof response?.metadata?.temp_url === "string") return [{ url: response.metadata.temp_url }];

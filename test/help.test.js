@@ -16,6 +16,7 @@ test("ai help teaches agents setup and command usage", () => {
   assert.match(help, /flatkey audio music/);
   assert.match(help, /flatkey audio voices/);
   assert.match(help, /flatkey text generate/);
+  assert.match(help, /flatkey text decide/);
   assert.match(help, /flatkey credits --json/);
   assert.match(help, /flatkey status --json/);
   assert.match(help, /flatkey models --json/);
@@ -47,9 +48,13 @@ test("command help covers each command and action", () => {
     "audio generate",
     "audio sfx",
     "audio music",
+    "audio video-to-music",
+    "audio status",
+    "audio download",
     "audio voices",
     "text",
     "text generate",
+    "text decide",
     "credits",
     "status",
     "models",
@@ -59,10 +64,27 @@ test("command help covers each command and action", () => {
     assert.match(getCommandHelp(...topic.split(" ")), /Usage: flatkey/);
   }
   assert.match(getCommandHelp("video", "generate"), /--resolution/);
+  assert.match(getCommandHelp("video", "generate"), /--prompt-mode/);
+  assert.match(getCommandHelp("audio", "video-to-music"), /--duration/);
+  assert.match(getCommandHelp("audio", "download"), /--variant 0/);
+  assert.match(getCommandHelp("text", "generate"), /--protocol/);
+  assert.match(getCommandHelp("text", "decide"), /--questions/);
+  assert.match(getCommandHelp("image", "generate"), /gemini-nano-banana-3/);
   assert.match(getCommandHelp("video", "generate"), /--generate-audio/);
   assert.match(getCommandHelp("video", "generate"), /768P.*2K.*MiniMax H3/);
   assert.match(getCommandHelp("video", "generate"), /first frames use adaptive/);
   assert.match(getCommandHelp("video", "generate"), /--no-wait/);
+  for (const option of ["--action", "--audio-url", "--draft-task-id", "--return-last-frame", "--output-format", "--allow-route-dependent"]) {
+    assert.ok(getCommandHelp("video", "generate").includes(option), option);
+  }
+  assert.match(getCommandHelp("models"), /--capabilities/);
+  assert.match(getCommandHelp("video", "download"), /--last-frame/);
+  for (const command of ["generate", "copy", "download"]) {
+    const help = getCommandHelp("video", command);
+    assert.match(help, /--output-format/);
+    assert.match(help, /H\.264.*AAC/);
+    assert.match(help, /original/);
+  }
   assert.match(getCommandHelp("video", "status"), /--task-id/);
   assert.match(getCommandHelp("video", "download"), /-o/);
   assert.match(getCommandHelp("models"), /--pricing/);

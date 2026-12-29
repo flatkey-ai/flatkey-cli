@@ -1,24 +1,48 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseArgv, runCommand } from "../src/cli.js";
 
 const BIN = fileURLToPath(new URL("../bin/flatkey.js", import.meta.url));
-const LIVE = process.env.FLATKEY_LIVE_TESTS === "1";
+const CATALOG_ONLY = process.env.FLATKEY_CATALOG_CHECK === "1";
+const LIVE = !CATALOG_ONLY && process.env.FLATKEY_LIVE_TESTS === "1";
+
+test("live flatkey models list and offline request coverage", { skip: !CATALOG_ONLY && !LIVE }, async (t) => {
+  assert.ok(process.env.FLATKEY_API_KEY, "FLATKEY_API_KEY is required");
+  const home = await mkdtemp(join(tmpdir(), "flatkey-catalog-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { models } = JSON.parse((await runCli(["models", "--json"], { HOME: home, USERPROFILE: home })).stdout);
+  assert.ok(models?.length > 0);
+  const gaps = [];
+  for (const { id, type, cliSupported, command } of models) {
+    if (cliSupported !== true) {
+      gaps.push(`${id}: no confirmed ${type} adapter`);
+      continue;
+    }
+    const args = command === "text decide"
+      ? ["text", "decide", "--state", "A blue mug", "--prompt", "Is the mug blue?"]
+      : command === "audio video-to-music"
+        ? ["audio", "video-to-music", "--file", "shot.mp4", "--duration", "5"]
+        : [type, "generate", "--prompt", "A tree beside a lake"];
+    try {
+      const result = await runCommand(parseArgv([...args, "--model", id, "--dry-run", "--json"]), {
+        configDir: home, env: {}, fetch: () => assert.fail("A preview sent a network request"),
+      });
+      assert.equal(result.dryRun, true);
+      assert.equal(result.request.method, "POST");
+      assert.ok(result.request.body.model === id || result.request.url.includes(`/${encodeURIComponent(id)}:generateContent`));
+    } catch (error) {
+      gaps.push(`${id}: ${error.message}`);
+    }
+  }
+  assert.deepEqual(gaps, [], `Model coverage gaps:\n${gaps.join("\n")}`);
+});
 
 const cases = [
-  {
-    name: "models list",
-    args: ["models", "--json"],
-    paid: false,
-    expect: (payload) => {
-      assert.ok(Array.isArray(payload.models));
-      assert.ok(payload.models.length > 0);
-    },
-  },
   {
     name: "audio voices",
     args: ["audio", "voices", "--json"],
@@ -64,8 +88,8 @@ const cases = [
     expect: (payload) => assert.equal(payload.kind, "image"),
   },
   {
-    name: "video seedance",
-    args: ["video", "generate", "--model", "seedance-2.0", "--prompt", "one second newsroom establishing shot", "--duration", "1", "--json"],
+    name: "video seedance-2.0",
+    args: ["video", "generate", "--model", "seedance-2.0", "--prompt", "newsroom establishing shot", "--duration", "4", "--resolution", "480p", "--json"],
     paid: true,
     dryRun: false,
     expect: (payload) => assert.equal(payload.kind, "video"),
@@ -94,12 +118,12 @@ for (const item of cases) {
   });
 }
 
-function runCli(args) {
+function runCli(args, env = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       env: {
         ...process.env,
-        FLATKEY_API_KEY: process.env.FLATKEY_API_KEY,
+        ...env,
       },
     });
     let stdout = "";

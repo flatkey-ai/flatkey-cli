@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parseArgv, runCommand } from "../src/cli.js";
 
-const skill = await readFile(new URL("../skills/flatkey-media/SKILL.md", import.meta.url), "utf8");
+const skill = (await readFile(new URL("../skills/flatkey-media/SKILL.md", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
 
 test("the skill's header follows the Agent Skills format", () => {
   const header = skill.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? "";

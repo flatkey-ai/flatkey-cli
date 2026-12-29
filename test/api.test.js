@@ -61,6 +61,7 @@ test("builds nano image request using gemini-style route", async () => {
   assert.equal(calls[0].init.headers["x-flatkey-client"], "cli");
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     contents: [{ parts: [{ text: "poster" }] }],
+    generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
     temp_url: true,
   });
 });
@@ -290,6 +291,7 @@ test("builds gemini image request with fileData reference parts", () => {
         { fileData: { mimeType: "image/jpeg", fileUri: "https://storage.test/b.jpg?sig=1" } },
       ],
     }],
+    generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
     temp_url: true,
   });
 });
@@ -387,14 +389,17 @@ test("builds video generation request", async () => {
   });
 });
 
-test("defaults video generation audio to true and accepts false", () => {
+test("Seedance defaults to audio and accepts false, while MiniMax-H3 omits the switch", () => {
+  assert.equal(planVideoRequest({ prompt: "silent clip" }).body.generate_audio, undefined);
   assert.equal(planVideoRequest({
     apiKey: "key",
+    model: "seedance-2.0",
     prompt: "silent clip",
   }).body.generate_audio, true);
 
   assert.equal(planVideoRequest({
     apiKey: "key",
+    model: "seedance-2.0",
     prompt: "silent clip",
     generate_audio: "false",
   }).body.generate_audio, false);
@@ -409,12 +414,11 @@ test("video request keeps aspect alias for ratio", () => {
     aspect: "9:16",
   }).body, {
     model: "seedance-2.0",
-    prompt: "walkthrough",
     content: [{ type: "text", text: "walkthrough" }],
-    aspect: "9:16",
     ratio: "9:16",
+    resolution: "720p",
+    duration: 5,
     generate_audio: true,
-    temp_url: true,
   });
 });
 
@@ -431,9 +435,9 @@ test("rejects unsupported video ratio and resolution values", () => {
     () => planVideoRequest({
       apiKey: "key",
       prompt: "walkthrough",
-      resolution: "4k",
+      resolution: "8k",
     }),
-    /Invalid resolution: 4k/,
+    /Invalid resolution: 8k/i,
   );
 });
 
@@ -446,14 +450,9 @@ test("supports MiniMax-H3 resolution values and defaults duration to 5", () => {
     resolution: "768P",
   }).body, {
     model: "MiniMax-H3",
-    prompt: "a bird flies over a lake",
     duration: 5,
-    aspect: "16:9",
     ratio: "16:9",
     resolution: "768P",
-    quality: "768P",
-    generate_audio: true,
-    temp_url: true,
     content: [{ type: "text", text: "a bird flies over a lake" }],
   });
 
@@ -474,7 +473,7 @@ test("defaults MiniMax-H3 resolution to 768P", () => {
   }).body;
 
   assert.equal(body.resolution, "768P");
-  assert.equal(body.quality, "768P");
+  assert.equal(body.quality, undefined);
 });
 
 test("defaults MiniMax-H3 text-only ratio to 16:9", () => {
@@ -484,7 +483,7 @@ test("defaults MiniMax-H3 text-only ratio to 16:9", () => {
     prompt: "小鸟飞过",
   }).body;
 
-  assert.equal(body.aspect, "16:9");
+  assert.equal(body.aspect, undefined);
   assert.equal(body.ratio, "16:9");
 });
 
@@ -513,10 +512,11 @@ test("builds seedance2 video generation request", async () => {
   assert.equal(calls[0].url, "https://router.test/v1/videos");
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     model: "seedance2",
-    prompt: "newsroom b-roll",
     content: [{ type: "text", text: "newsroom b-roll" }],
+    duration: 5,
+    resolution: "720p",
+    ratio: "adaptive",
     generate_audio: true,
-    temp_url: true,
   });
 });
 
@@ -529,10 +529,11 @@ test("builds seedance video request with official content payload", () => {
     output: "a.mp4",
   }).body, {
     model: "Seedance2.0-pro",
-    prompt: "小猫睡觉",
     content: [{ type: "text", text: "小猫睡觉" }],
+    duration: 5,
+    resolution: "720p",
+    ratio: "adaptive",
     generate_audio: true,
-    temp_url: true,
   });
 });
 
@@ -550,7 +551,9 @@ test("builds seedance video request with reference media content", () => {
   assert.equal(request.url, "https://router.test/v1/videos");
   assert.deepEqual(request.body, {
     model: "seedance-2.0-pro",
-    prompt: "小猫睡觉",
+    duration: 5,
+    resolution: "720p",
+    ratio: "adaptive",
     content: [
       { type: "text", text: "小猫睡觉" },
       { type: "image_url", image_url: { url: "https://example.com/a.png" }, role: "reference_image" },
@@ -560,7 +563,6 @@ test("builds seedance video request with reference media content", () => {
       { type: "video_url", video_url: { url: "https://example.com/ref.mp4" }, role: "reference_video" },
     ],
     generate_audio: true,
-    temp_url: true,
   });
 });
 
@@ -795,6 +797,24 @@ test("creates and polls CLI device authorization on console API", async () => {
   assert.deepEqual(JSON.parse(calls[1].init.body), {
     device_code: "device-code",
   });
+});
+
+test("verbose device login logs HTTP status without disclosing authorization data", async () => {
+  const logs = [];
+  const opts = {
+    consoleUrl: "https://console.test",
+    verbose: true,
+    verboseLog: (line) => logs.push(line),
+    fetch: async (url) => Response.json(url.endsWith("/token")
+      ? { data: { status: "approved", api_key: "credential-fixture" } }
+      : { device_code: "code-fixture", verification_uri_complete: "https://console.test/authorize?token=private-fixture" }),
+  };
+  const device = await createDeviceAuthorization({ ...opts, deviceId: "device-fixture" });
+  const approval = await pollDeviceAuthorization({ ...opts, deviceCode: device.device_code });
+  assert.equal(approval.data.api_key, "credential-fixture");
+  assert.match(logs.join("\n"), /POST https:\/\/console.test\/api\/cli\/device_authorizations\/token/);
+  assert.match(logs.join("\n"), /<- 200/);
+  assert.doesNotMatch(logs.join("\n"), /fixture|api_key|device_code|verification_uri_complete/);
 });
 
 test("plans available model list request from new-api relay route", async () => {

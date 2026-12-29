@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { persistArtifacts } from "../src/artifacts.js";
+import { parseArgv, runCommand } from "../src/cli.js";
+import { distinctVideo, VIDEO_MP4 } from "./fixtures/media.js";
 
 test("saves OpenAI base64 image artifacts", async () => {
   const outDir = await mkdtemp(join(tmpdir(), "flatkey-artifacts-"));
@@ -74,6 +76,70 @@ test("a failed signed artifact download exposes HTTP details without printing th
   });
 });
 
+test("a successful HTTP error page or empty image never replaces an existing file", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "flatkey-invalid-image-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const output = join(outDir, "cover.png");
+  await writeFile(output, "previous image");
+  const fileUri = "https://cdn.test/cover?signature=private-test-value";
+  const response = { candidates: [{ content: { parts: [{ fileData: { fileUri, mimeType: "image/png" } }] } }] };
+  for (const [mime, body] of [
+    ["image/png", null],
+    ["text/html; charset=utf-8", "Access denied"],
+    ["application/problem+json", "null"],
+    ["image/png", "\uFEFF  <!doctype html><html>private error</html>"],
+    ["application/octet-stream", '  {"error":"private error"}'],
+  ]) {
+    await assert.rejects(persistArtifacts({
+      kind: "image", response, output,
+      fetch: async () => new Response(body, { headers: { "content-type": mime, "x-request-id": "cdn-request" } }),
+    }), (error) => {
+      assert.equal(error.code, "artifact_download_failed");
+      assert.equal(error.requestId, "cdn-request");
+      assert.doesNotMatch(error.message, /private/);
+      return true;
+    });
+    assert.equal(await readFile(output, "utf8"), "previous image");
+  }
+});
+
+test("failed last-frame downloads keep the task ID and leave automatic numbering intact", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "flatkey-last-frame-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const args = ["video", "download", "task_frame", "--last-frame", "--out", outDir, "--api-key", "fixture"];
+  const download = (body) => runCommand(parseArgv(args), {
+    env: {}, configDir: outDir, fetch: async (url) => url.endsWith("/last-frame")
+      ? new Response(body, { headers: { "content-type": "image/jpeg" } })
+      : Response.json({ id: "task_frame", status: "completed" }),
+  });
+  for (const body of [null, "<html>Expired</html>", '{"error":"expired"}']) {
+    await assert.rejects(download(body), { code: "artifact_download_failed", taskId: "task_frame", taskStatus: "completed" });
+  }
+  const result = await download("jpeg-bytes");
+  assert.deepEqual(result.artifacts, [{ path: join(outDir, "image-01.jpg") }]);
+  assert.equal(await readFile(result.artifacts[0].path, "utf8"), "jpeg-bytes");
+});
+
+test("empty video result arrays fall back to the next populated group or metadata URL", async (t) => {
+  const outDir = await mkdtemp(join(tmpdir(), "flatkey-video-metadata-"));
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  const url = "https://cdn.test/clip.mp4";
+  const empty = { data: [], artifacts: [], content: [], candidates: [{ content: { parts: [] } }] };
+  for (const response of [
+    { ...empty, metadata: { url } },
+    { ...empty, artifacts: [{ url }], metadata: { url: "https://cdn.test/other.mp4" } },
+  ]) {
+    const [artifact] = await persistArtifacts({
+      kind: "video", outDir, response, downloadRemote: true,
+      fetch: async (requested) => {
+        assert.equal(requested, url);
+        return new Response(VIDEO_MP4);
+      },
+    });
+    assert.deepEqual(await readFile(artifact.path), VIDEO_MP4);
+  }
+});
+
 test("a download that never connects says that the file was generated", async (t) => {
   const outDir = await mkdtemp(join(tmpdir(), "flatkey-artifact-offline-"));
   t.after(() => rm(outDir, { recursive: true, force: true }));
@@ -113,13 +179,13 @@ test("saves data url video artifacts with mime extension", async () => {
   const artifacts = await persistArtifacts({
     kind: "video",
     response: {
-      data: [{ url: `data:video/mp4;base64,${Buffer.from("mp4-bytes").toString("base64")}` }],
+      data: [{ url: `data:video/mp4;base64,${VIDEO_MP4.toString("base64")}` }],
     },
     outDir,
   });
 
   assert.match(artifacts[0].path, /video-01\.mp4$/);
-  assert.equal(await readFile(artifacts[0].path, "utf8"), "mp4-bytes");
+  assert.deepEqual(await readFile(artifacts[0].path), VIDEO_MP4);
 });
 
 test("continues default video numbering when files already exist", async () => {
@@ -130,13 +196,13 @@ test("continues default video numbering when files already exist", async () => {
   const artifacts = await persistArtifacts({
     kind: "video",
     response: {
-      data: [{ url: `data:video/mp4;base64,${Buffer.from("mp4-next").toString("base64")}` }],
+      data: [{ url: `data:video/mp4;base64,${VIDEO_MP4.toString("base64")}` }],
     },
     outDir,
   });
 
   assert.match(artifacts[0].path, /video-03\.mp4$/);
-  assert.equal(await readFile(artifacts[0].path, "utf8"), "mp4-next");
+  assert.deepEqual(await readFile(artifacts[0].path), VIDEO_MP4);
 });
 
 test("preserves remote url artifacts without downloading", async () => {
@@ -156,16 +222,17 @@ test("concurrent auto-named downloads keep both artifacts and download each URL 
   t.after(() => rm(outDir, { recursive: true, force: true }));
   const calls = [];
   const urls = ["https://cdn.test/first.mp4", "https://cdn.test/second.mp4"];
+  const expected = new Map(urls.map((url) => [url, distinctVideo(url)]));
   const results = await Promise.all(urls.map((url) => persistArtifacts({
     kind: "video", outDir, response: { url }, downloadRemote: true,
     fetch: async (requested) => {
       calls.push(requested);
-      return new Response(requested);
+      return new Response(expected.get(requested), { headers: { "content-type": "video/mp4" } });
     },
   })));
   const paths = results.map(([item]) => item.path);
   assert.deepEqual([...paths].sort(), [join(outDir, "video-01.mp4"), join(outDir, "video-02.mp4")]);
-  assert.deepEqual(await Promise.all(paths.map((path) => readFile(path, "utf8"))), urls);
+  assert.deepEqual(await Promise.all(paths.map((path) => readFile(path))), urls.map((url) => expected.get(url)));
   assert.deepEqual(calls.sort(), urls);
 });
 
@@ -244,8 +311,9 @@ test("downloads remote url artifact when explicit output path is set", async () 
       return {
         ok: true,
         status: 200,
+        headers: new Headers({ "content-type": "video/mp4" }),
         async arrayBuffer() {
-          return Buffer.from("video-bytes");
+          return VIDEO_MP4;
         },
       };
     },
@@ -254,7 +322,7 @@ test("downloads remote url artifact when explicit output path is set", async () 
   assert.equal(calls[0].url, "https://cdn.test/clip.mp4");
   assert.equal(calls[0].init.headers["x-flatkey-client"], "cli");
   assert.deepEqual(artifacts, [{ path: output }]);
-  assert.equal(await readFile(output, "utf8"), "video-bytes");
+  assert.deepEqual(await readFile(output), VIDEO_MP4);
 });
 
 test("downloads temp_url artifact when explicit output path is set", async () => {
@@ -271,8 +339,9 @@ test("downloads temp_url artifact when explicit output path is set", async () =>
       return {
         ok: true,
         status: 200,
+        headers: new Headers({ "content-type": "video/mp4" }),
         async arrayBuffer() {
-          return Buffer.from("video-bytes");
+          return VIDEO_MP4;
         },
       };
     },
@@ -280,7 +349,7 @@ test("downloads temp_url artifact when explicit output path is set", async () =>
 
   assert.deepEqual(calls, ["https://cdn.test/temp-clip.mp4"]);
   assert.deepEqual(artifacts, [{ path: output }]);
-  assert.equal(await readFile(output, "utf8"), "video-bytes");
+  assert.deepEqual(await readFile(output), VIDEO_MP4);
 });
 
 test("extracts OpenAI video content url artifact", async () => {

@@ -6,6 +6,16 @@ import { test } from "node:test";
 
 import { main, parseArgv, runCommand } from "../src/cli.js";
 import { writeAuthConfig, writeConfig } from "../src/config.js";
+import { VIDEO_MP4 } from "./fixtures/media.js";
+
+function videoResponse(bytes = VIDEO_MP4) {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-type": "video/mp4" }),
+    async arrayBuffer() { return bytes; },
+  };
+}
 
 test("parses image generation with prompt and json mode", () => {
   const command = parseArgv(["image", "generate", "--prompt", "city at dawn", "--json"]);
@@ -18,6 +28,26 @@ test("parses image generation with prompt and json mode", () => {
       json: true,
     },
   });
+});
+
+test("Sonilo aliases share a single video input and task IDs cannot be ambiguous", async () => {
+  for (const action of ["video-to-music", "generate", "music"]) {
+    const command = parseArgv(["audio", action, "--model", "sonilo-video-to-music", "--file", "shot.mp4",
+      "--duration", "5.5", "--preserve-speech", "--ducking", "false", "-o", "score.wav", "--dry-run"]);
+    assert.equal(command.action, "video-to-music");
+    const { request } = await runCommand(command, { env: {}, fetch: () => assert.fail("preview used the network") });
+    assert.equal(request.body.duration_seconds, 5.5);
+    assert.equal(request.body.preserve_speech, true);
+    assert.equal(request.body.ducking, false);
+    assert.equal(request.body.output_format, "wav");
+  }
+  for (const flags of [["--file", "b.mp4"], ["--video-url", "https://example.org/b.mp4"]]) {
+    assert.throws(() => parseArgv(["audio", "video-to-music", "--file", "a.mp4", ...flags]), /exactly one/);
+  }
+  assert.throws(() => parseArgv(["audio", "download", "first", "--task-id", "second"]), /once/);
+  assert.throws(() => parseArgv(["audio", "status", "--task-id", "first", "--task-id=second"]), /once/);
+  assert.throws(() => parseArgv(["audio", "download", "task", "--variant"]), /Missing value/);
+  assert.throws(() => parseArgv(["text", "generate", "--protocol"]), /Missing value/);
 });
 
 test("parses gpt image animation options", () => {
@@ -608,7 +638,15 @@ test("status does not attach stale saved account for option api key", async () =
   assert.deepEqual(status, { status: "ok" });
 });
 
-test("empty origin env vars fall back to default origins", async () => {
+// Simulated device approvals write credentials. Keep them out of the real CLI profile.
+async function temporaryLoginConfig(t) {
+  const dir = await mkdtemp(join(tmpdir(), "flatkey-login-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("empty origin env vars fall back to default origins", async (t) => {
+  const configDir = await temporaryLoginConfig(t);
   const image = await runCommand({
     group: "image",
     action: "generate",
@@ -618,7 +656,7 @@ test("empty origin env vars fall back to default origins", async () => {
       dry_run: true,
     },
   }, {
-    env: { ROUTER_ORIGIN: "", CONSOLE_ORIGIN: "" },
+    configDir, env: { ROUTER_ORIGIN: "", CONSOLE_ORIGIN: "" },
   });
   assert.equal(image.request.url, "https://router.flatkey.ai/v1/images/generations");
 
@@ -628,7 +666,7 @@ test("empty origin env vars fall back to default origins", async () => {
     action: undefined,
     options: { json: true, no_open: true },
   }, {
-    env: { CONSOLE_ORIGIN: "" },
+    configDir, env: { CONSOLE_ORIGIN: "" },
     sleep: async () => {},
     fetch: async (url) => {
       fetchCalls.push(url);
@@ -645,13 +683,14 @@ test("empty origin env vars fall back to default origins", async () => {
   assert.equal(fetchCalls[0], "https://console.flatkey.ai/api/cli/device_authorizations");
 });
 
-test("login falls back to production console when console env is absent", async () => {
+test("login falls back to production console when console env is absent", async (t) => {
   const fetchCalls = [];
   await runCommand({
     group: "login",
     action: undefined,
     options: { json: true, no_open: true },
   }, {
+    configDir: await temporaryLoginConfig(t),
     env: {},
     sleep: async () => {},
     fetch: async (url) => {
@@ -669,13 +708,14 @@ test("login falls back to production console when console env is absent", async 
   assert.equal(fetchCalls[0], "https://console.flatkey.ai/api/cli/device_authorizations");
 });
 
-test("login respects console origin env for test environments", async () => {
+test("login respects console origin env for test environments", async (t) => {
   const fetchCalls = [];
   await runCommand({
     group: "login",
     action: undefined,
     options: { json: true, no_open: true },
   }, {
+    configDir: await temporaryLoginConfig(t),
     env: { CONSOLE_ORIGIN: "https://staging-console.test" },
     sleep: async () => {},
     fetch: async (url) => {
@@ -840,13 +880,7 @@ test("video generation uploads local image references before request", async () 
         return jsonResponse({ success: true, data: { signed_url: "https://storage.test/ref.png" } });
       }
       if (url === "https://cdn.test/video.mp4") {
-        return {
-          ok: true,
-          status: 200,
-          async arrayBuffer() {
-            return Buffer.from("video-bytes");
-          },
-        };
+        return videoResponse();
       }
       return jsonResponse({ data: [{ url: "https://cdn.test/video.mp4" }] });
     },
@@ -863,7 +897,7 @@ test("video generation uploads local image references before request", async () 
     { type: "image_url", image_url: { url: "https://storage.test/ref.png" }, role: "reference_image" },
   ]);
   assert.match(result.artifacts[0].path, /video-01\.mp4$/);
-  assert.equal(await readFile(result.artifacts[0].path, "utf8"), "video-bytes");
+  assert.deepEqual(await readFile(result.artifacts[0].path), VIDEO_MP4);
 });
 
 test("video copy uploads the generated depth video as the primary reference", async () => {
@@ -902,13 +936,7 @@ test("video copy uploads the generated depth video as the primary reference", as
         return jsonResponse({ success: true, data: { signed_url: "https://storage.test/depth.mp4" } });
       }
       if (url === "https://cdn.test/result.mp4") {
-        return {
-          ok: true,
-          status: 200,
-          async arrayBuffer() {
-            return Buffer.from("result-video-bytes");
-          },
-        };
+        return videoResponse();
       }
       return jsonResponse({ data: [{ url: "https://cdn.test/result.mp4" }] });
     },
@@ -924,9 +952,9 @@ test("video copy uploads the generated depth video as the primary reference", as
     },
     { type: "video_url", video_url: { url: "https://storage.test/depth.mp4" }, role: "reference_video" },
   ]);
-  assert.equal(JSON.parse(videoCall.init.body).duration, 8.25);
+  assert.equal(JSON.parse(videoCall.init.body).duration, 8);
   assert.equal(cleaned, true);
-  assert.equal(await readFile(result.artifacts[0].path, "utf8"), "result-video-bytes");
+  assert.deepEqual(await readFile(result.artifacts[0].path), VIDEO_MP4);
 });
 
 test("video copy falls back to depth keyframes only for video-fetch failures", async () => {
@@ -972,13 +1000,7 @@ test("video copy falls back to depth keyframes only for video-fetch failures", a
         return jsonResponse({ data: { signed_url: `https://storage.test/depth-${calls.length}.png` } });
       }
       if (url === "https://cdn.test/result.mp4") {
-        return {
-          ok: true,
-          status: 200,
-          async arrayBuffer() {
-            return Buffer.from("result-video-bytes");
-          },
-        };
+        return videoResponse();
       }
       if (url.endsWith("/v1/videos")) {
         generationCount += 1;
@@ -1119,7 +1141,7 @@ test("video generation saves remote result to default output directory", async (
       json: true,
     },
   }, {
-    fetch: async (url) => url.endsWith("/v1/video/generations")
+    fetch: async (url) => url.endsWith("/v1/videos")
       ? jsonResponse({ id: "task_grok", status: "queued" })
       : url === "https://router.test/v1/videos/task_grok"
         ? jsonResponse({
@@ -1127,18 +1149,12 @@ test("video generation saves remote result to default output directory", async (
           status: "completed",
           metadata: { url: "https://cdn.test/grok-video.mp4" },
         })
-        : {
-          ok: true,
-          status: 200,
-          async arrayBuffer() {
-            return Buffer.from("grok-video-bytes");
-          },
-        },
+        : videoResponse(),
   });
 
   assert.equal(result.artifacts.length, 1);
   assert.match(result.artifacts[0].path, /video-01\.mp4$/);
-  assert.equal(await readFile(result.artifacts[0].path, "utf8"), "grok-video-bytes");
+  assert.deepEqual(await readFile(result.artifacts[0].path), VIDEO_MP4);
 });
 
 test("video generation falls back to task content endpoint when result omits url", async () => {
@@ -1159,17 +1175,11 @@ test("video generation falls back to task content endpoint when result omits url
       ? jsonResponse({ id: "task_veo", status: "queued" })
       : url === "https://router.flatkey.ai/v1/videos/task_veo"
         ? jsonResponse({ id: "task_veo", status: "completed", progress: 100 })
-        : {
-          ok: true,
-          status: 200,
-          async arrayBuffer() {
-            return Buffer.from("veo-video-bytes");
-          },
-        },
+        : videoResponse(),
   });
 
   assert.equal(result.artifacts.length, 1);
-  assert.equal(await readFile(result.artifacts[0].path, "utf8"), "veo-video-bytes");
+  assert.deepEqual(await readFile(result.artifacts[0].path), VIDEO_MP4);
 });
 
 test("auth status masks saved key and logout removes only key", async () => {

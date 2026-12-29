@@ -132,6 +132,7 @@ export async function inspectVideo(source, deps = {}) {
   const ffprobe = deps.ffprobePath ?? "ffprobe";
   const result = await runProcess(ffprobe, [
     "-v", "error",
+    ...(deps.localMovie ? ["-protocol_whitelist", "file", "-f", "mov"] : []),
     "-show_entries", "format=duration:stream=width,height,avg_frame_rate",
     "-of", "json",
     source,
@@ -221,6 +222,7 @@ export function runProcess(command, args, deps = {}) {
       cwd: deps.cwd,
       env: deps.env ?? process.env,
       windowsHide: true,
+      timeout: deps.processTimeoutMs,
     });
     let stdout = "";
     let stderr = "";

@@ -5,11 +5,42 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { planImageRequest } from "../src/api.js";
-import { runCommand } from "../src/cli.js";
+import { parseArgv, runCommand } from "../src/cli.js";
 import { imageModelFamily } from "../src/models.js";
 
 const prompt = "draw a cup";
 const references = ["https://storage.test/first.jpg", "https://storage.test/second.png"];
+
+test("rejects missing image flag values and invalid image counts before submission", () => {
+  for (const flag of ["--prompt", "--n", "--size", "--quality", "--output"]) {
+    assert.throws(() => parseArgv(["image", "generate", flag, "--dry-run"]), /Missing value/);
+  }
+  for (const n of ["garbage", "-2", "0", "1.5", "3x", "1e3", "9007199254740992"]) {
+    assert.throws(() => planImageRequest({ model: "gpt-image-2", prompt, n }), /--n/);
+  }
+});
+
+test("GPT Image 2.6 enforces GIF frame and timing limits on generations and edits", () => {
+  for (const model of ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
+    for (const image_url of [undefined, references]) {
+      const base = { model, prompt, image_url };
+      assert.throws(() => planImageRequest({ ...base, frame_count: 8 }), /--output-format gif/);
+      assert.throws(() => planImageRequest({ ...base, output_format: "png", frame_duration_ms: 100 }), /--output-format gif/);
+      const gif = { ...base, output_format: "gif" };
+      for (const count of [1, 17, "4.5", "9x"]) {
+        assert.throws(() => planImageRequest({ ...gif, frame_count: count }), /frame count/);
+      }
+      for (const duration of [19, 2001, "99.3", "100ms"]) {
+        assert.throws(() => planImageRequest({ ...gif, frame_duration_ms: duration }), /frame duration/);
+      }
+      for (const [frame_count, frame_duration_ms] of [[2, 20], [16, 2000]]) {
+        const { body } = planImageRequest({ ...gif, frame_count, frame_duration_ms });
+        assert.equal(body.frame_count, frame_count);
+        assert.equal(body.frame_duration_ms, frame_duration_ms);
+      }
+    }
+  }
+});
 
 test("routes only known image model families", () => {
   for (const [id, family] of [
@@ -86,6 +117,21 @@ test("Gemini passes native image sizes and rejects unsupported generation contro
   assert.throws(() => planImageRequest({ ...options, size: "unlimited" }), /--size/);
   assert.throws(() => planImageRequest({ ...options, quality: "high" }), /--quality/);
   assert.throws(() => planImageRequest({ ...options, n: "2" }), /--n/);
+});
+
+test("Nano Banana 3 and Gemini always ask for image output and preserve reference parts", () => {
+  for (const model of ["gemini-nano-banana-3", "gemini-2.5-flash-image", "gemini-3.1-flash-lite-image"]) {
+    const plan = planImageRequest({ model, prompt, apiKey: "test" });
+    assert.equal(new URL(plan.url).pathname, "/v1beta/models/" + model + ":generateContent");
+    assert.deepEqual(plan.body.generationConfig, { responseModalities: ["TEXT", "IMAGE"] });
+    const edit = planImageRequest({ model, prompt, image_url: references, size: "16:9" });
+    assert.deepEqual(edit.body.generationConfig, {
+      responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "16:9" },
+    });
+    assert.deepEqual(edit.body.contents[0].parts.slice(1).map(p => p.fileData.fileUri), references);
+  }
+  assert.equal(imageModelFamily("google/gemini-nano-banana-3"), "gemini");
+  assert.equal(imageModelFamily("gemini-nano-bananagram"), undefined);
 });
 
 test("Grok uses native generation and separate single- and multi-image edits", () => {

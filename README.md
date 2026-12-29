@@ -152,7 +152,7 @@ flatkey image generate \
   -o crane.gif
 ```
 
-GPT Image accepts `png`, `jpeg`, `webp`, or `gif`. For a GPT Image 2.6 animation, use `--frame-count`, `--frame-duration-ms`, `--quality`, and `--complexity`. Saved files use the requested format's extension, such as `flatkey-output/image-01.gif`.
+GPT Image accepts `png`, `jpeg`, `webp`, or `gif`. For a GPT Image 2.6 animation, use `--output-format gif`, `--frame-count` (2–16), `--frame-duration-ms` (20–2000), `--quality`, and `--complexity`. Saved files use the requested format's extension, such as `flatkey-output/image-01.gif`.
 
 Upload a local image and get a temporary signed URL:
 
@@ -160,15 +160,82 @@ Upload a local image and get a temporary signed URL:
 flatkey image upload --file ./reference.png
 ```
 
+For Nano Banana 3, use `--model gemini-nano-banana-3`. The CLI requests image output through Gemini's native API and accepts local or remote reference images.
+
 ### Generate Video
 
+Inspect the video models in your account before choosing a model. `--capabilities` adds the available actions, inputs, generation durations, resolutions, and model-specific options. Add `--pricing` to include public PLG rates.
+
 ```bash
+flatkey models --type video --capabilities --pricing --json
+
 flatkey video generate \
+  --model seedance-2.5 \
   --prompt "8 second cinematic product reveal, glossy black background" \
-  --model seedance-2.0 \
+  --duration 8 \
   --ratio 16:9 \
   --resolution 720p \
   -o launch.mp4
+```
+
+The CLI validates each model's actions, media roles, duration, aspect ratio, resolution, and flags before submission. Your account catalog determines which models you can use, including `grok-imagine-video-1.5-lite` and `minimax-h3-gpu-uncensored`.
+
+| Family | CLI support |
+| --- | --- |
+| Seedance 2.0 / 2.5 | Generate 4–15s clips on base 2.0 and 4–30s clips on base 2.5 with ordered image, video, and audio references. Both support edit. Base 2.5 also supports extend, 480p drafts, 1080p final rendering, explicit MOV output, and up to 4K. |
+| Wan 3.0 / HappyWan | Generate or edit with references or boundary frames. Wan generates 2–30s clips and HappyWan 2–45s clips. An edit follows the source duration. HappyWan supports last-frame retrieval. |
+| Kling 4.0 | Generate 3–30s clips at 720p or 1080p from a prompt, optional first frame, and optional last frame. |
+| Kling 4.5 Preview | `kling-4.5-preview` generates 3–45s clips at 480p or 1080p (default). Supply opening and optional closing frames, or use `--prompt-mode director` or `precision` for text-only generation. |
+| Grok Imagine Video | Generate clips up to 15s from text, a first frame, or reference images. The original model also supports video edit and 2–10s extensions. Grok 1.5 last-frame support depends on the selected upstream route. |
+| MiniMax H3 | Generate with per-variant validation. Official `MiniMax-H3` accepts 4–15s at 768P or 2K. Uncensored routes have their own 2–15s or fixed 5/10/15s matrices. |
+| Magi-2 | Generate 4–30s clips at 1080p with prompt enhancement, seed and audio controls. For `--action edit`, supply a reference video. Magi-2 uses automatic reference mode. |
+
+Use `--image` or repeatable `--file` for local images. Local image and MP4/MOV files are uploaded before submission, and reference order is preserved. Use `--video-url` for a remote video and `--audio-url` for remote audio. Audio references currently accept URLs only. `--first-frame` and `--last-frame` designate boundary images and cannot be mixed with ordinary references on models that keep those input modes separate.
+
+`video generate`, `video copy`, and `video download` save MP4 with H.264 video by default. Existing audio is AAC; a silent result stays silent. A compliant MP4 is verified and saved without rewriting it. A compliant MOV is remuxed to MP4, and only incompatible streams are transcoded. Remuxing, transcoding, and complex container checks require `ffmpeg` and `ffprobe` on `PATH`; set `FLATKEY_FFMPEG_PATH` and `FLATKEY_FFPROBE_PATH` to use explicit executable paths.
+
+Use `--output-format original` to keep an upstream MP4 or MOV unchanged. Use `--output-format mov` for an explicit MOV result. These format controls apply to generation, copy, and task downloads. When `-o` is supplied, its extension must match the requested format. A last frame remains a separate image file.
+
+```bash
+flatkey video generate --model seedance-2.5 --prompt "Slow dolly in" -o clip.mp4
+flatkey video download "$task_id" --output-format original --out ./original
+```
+
+```bash
+flatkey video generate \
+  --model seedance-2.5 \
+  --action edit \
+  --file input.mp4 \
+  --prompt "Keep the subject and add drifting fog" \
+  --dry-run --json
+
+flatkey video generate \
+  --model grok-imagine-video \
+  --action extend \
+  --file input.mp4 \
+  --prompt "Continue the camera move" \
+  --duration 5 \
+  --dry-run --json
+```
+
+Some routes may ignore Seedance camera lock or last-frame retrieval, or reject Grok audio settings, more than seven reference images, or a Grok 1.5 closing frame. Automatic selection prefers a model without these limitations. Check `--dry-run --json` for `warnings`. To submit a flagged combination, add `--allow-route-dependent` only if you accept that the route may ignore or reject it.
+
+When `ffprobe` is available, the CLI checks local clip lengths before uploading. Wan 3.0 accepts 1–15s per clip, up to 15s of input and 30s of combined input and output. HappyWan accepts 2–45s per clip, up to 45s of input. A Seedance 2.0 edit takes a 2–15s source. Its default output length follows the source rounded to whole seconds, with a 4s minimum and a 5s fallback when the length is unknown.
+
+Seedance 2.5 can generate a 480p draft. Rendering a completed draft starts a separate 1080p task with the original settings. The CLI prints the next command and exposes its arguments in `renderArgs` in JSON. For last-frame requests, use `lastFrameArgs`.
+
+```bash
+flatkey video generate --model seedance-2.5 --draft --prompt "Slow dolly in" --json
+draft_task_id="task_..."
+flatkey video generate --model seedance-2.5 --draft-task-id "$draft_task_id" -o final.mp4
+```
+
+Request and download a final frame when the selected model and route support it.
+
+```bash
+flatkey video generate --model happywan --prompt "A paper boat crosses a pond" --return-last-frame --no-wait --json
+task_id="task_..."
+flatkey video download "$task_id" --last-frame -o final-frame.jpg
 ```
 
 ### Copy Video
@@ -184,57 +251,11 @@ flatkey video copy \
   -o result.mp4
 ```
 
-`video copy` preserves the source duration by default. The source and requested
-duration must be between 5 and 15 seconds. Depth processing uses a platform
-runtime downloaded by the CLI; runtime distribution is configured through
-`FLATKEY_VIDEO_RUNTIME_BASE_URL` until the Flatkey runtime release channel is
-published. The generated depth video is uploaded as the primary motion
-reference. If the selected upstream model cannot fetch video references, the
-CLI explicitly falls back to three depth keyframes and reports that mode in
-JSON output as `depth-keyframes-fallback`.
-
-The available `--ratio` values are `16:9`, `9:16`, `4:3`, `3:4`, `21:9`, `1:1`, and `adaptive`. Seedance supports `480p`, `720p`, and `1080p`. MiniMax H3 accepts `--resolution 768P` (the default) or `2K`. Video requests enable audio by default. Use `--generate-audio false` for a silent clip. Without `--duration`, MiniMax H3 and Seedance 2.5 make a 5-second clip.
-
-Local reference images are uploaded through Flatkey temporary media first:
-
-```bash
-flatkey video generate \
-  --model seedance-2.0 \
-  --prompt "a sleepy kitten, soft window light" \
-  --image ./reference.png \
-  -o kitten.mp4
-```
-
-Seedance 2.5 accepts reference images and videos as ordered content inputs:
-
-```bash
-flatkey video generate \
-  --model seedance-2.5 \
-  --prompt "保持人物、服装和镜头运动一致" \
-  --image-url https://example.com/character.png \
-  --video-url https://example.com/motion.mp4 \
-  --ratio adaptive \
-  -o result.mp4
-```
-
-For Seedance 2.5, the CLI allows up to 30 reference images and 10 reference
-videos in one request. Local files are uploaded before generation and all
-inputs keep their command-line order. Reference videos can be `.mp4` or `.mov`.
-
-Use `--first-frame` and `--last-frame` for boundary frames. With a Seedance 2.5 first frame, omit `--ratio` or set it to `adaptive` so the video follows the frame's aspect ratio.
-
-```bash
-flatkey video generate \
-  --model seedance-2.0 \
-  --prompt "slow camera push-in" \
-  --first-frame ./first.png \
-  --last-frame ./last.png \
-  -o transition.mp4
-```
+`video copy` preserves the source duration by default and rounds it to the nearest whole second for the generation request. The source and requested duration must be between 5 and 15 seconds. Depth processing uses a platform runtime downloaded by the CLI. Runtime distribution is configured through `FLATKEY_VIDEO_RUNTIME_BASE_URL` until the Flatkey runtime release channel is published. The generated depth video is uploaded as the primary motion reference. If the selected upstream model cannot fetch video references, the CLI falls back to three depth keyframes and reports `depth-keyframes-fallback` in JSON output.
 
 ### Resume a video task
 
-Use `--no-wait` with `video generate` or `video copy` to return the `taskId` as soon as an asynchronous task is accepted. If the CLI already has a task ID, timeouts and failures include it as `error.taskId` in JSON. Use the same ID to check a queued task and download its completed output.
+Use `--no-wait` with `video generate` or `video copy` to return the `taskId` as soon as an asynchronous task is accepted. If the CLI already has a task ID, timeouts and failures include it as `error.taskId` in JSON. Use the same ID to check a queued task and download its completed output in the requested format without starting another generation task.
 
 ```bash
 flatkey video generate --prompt "slow camera pan" --no-wait --json
@@ -282,7 +303,21 @@ flatkey audio music \
   -o music.mp3
 ```
 
+### Score a video with Sonilo
+
+Supply one local MP4 or MOV with `--file` or a remote clip with `--video-url`. Set `--duration` to the clip length in seconds, up to 3600. The minimum billed duration is 10 seconds per variant. Choose `--output-format mp3`, `m4a` or `wav`. The default is one MP3.
+
+```bash
+flatkey audio video-to-music --file clip.mp4 --duration 12.5 --preserve-speech --ducking --no-wait --json
+flatkey audio status TASK_ID --json
+flatkey audio download TASK_ID --variant 0 -o score.mp3
+```
+
+Use the returned `taskId` for both commands. Omit `--no-wait` to poll and download automatically. `--variants` accepts 1–10. Downloads include all tracks unless you select a zero-based `--variant`. You can also start this workflow with `audio music --model sonilo-video-to-music`.
+
 ### Generate Text
+
+`--protocol auto` selects Anthropic Messages for `glm-5.4` and `glm-5.3-flashx`, Gemini for `gemini-3.8-flash`, and Chat Completions for other chat models. Set `--protocol anthropic`, `gemini` or `openai` to override this choice. `--max-tokens` sets the output limit. Messages defaults to 1024.
 
 ```bash
 flatkey text generate \
@@ -291,28 +326,39 @@ flatkey text generate \
   -o headlines.txt
 ```
 
+### Evaluate input with Jev
+
+`text decide` sends text or JSON to [Jev 1.13](https://docs.flatkey.ai/guides/jev). A single `--prompt` gives the probability of a yes in `answers.answer.noul`. Use `--questions` for named judgments (`noul`), labels (`choice`) or ratings (`score`). The `-o` option saves the answers object. The alias `text generate --model typesafe/jev-1.13` uses the same endpoint.
+
+```bash
+flatkey text decide --state "Please send the invoice today" --prompt "Is there a deadline?" --json
+flatkey text decide --state '{"color":"blue"}' \
+  --questions '{"color":{"type":"choice","instructions":"Pick a color","criteria":{"blue":"Blue","red":"Red"}}}' \
+  -o answers.json --json
+```
+
 ### Credits, Status, Models
 
 ```bash
 flatkey credits --json
 flatkey status --json
 flatkey models --json
-flatkey models --type image --pricing --json
+flatkey models --type video --capabilities --pricing --json
 flatkey help --ai
 ```
 
-Image entries include `cliSupported` in JSON. `models --pricing` adds public PLG unit rates in USD. The JSON includes `pricingGroup: "plg"` and a `pricing` entry for each model (`null` when no public rate is listed). The actual charge depends on your account and usage.
+`models --json` shows `cliSupported` for known CLI adapters, `protocol` for text and `command` for Sonilo and Jev. Video entries requested with `--capabilities` also include supported actions, inputs, resolutions, and options. `models --pricing` adds public PLG unit rates in USD. The JSON includes `pricingGroup: "plg"` and a `pricing` entry for each model (`null` when no public rate is listed). The actual charge depends on your account and usage.
 
 ## Models
 
 | Type | Models |
 | --- | --- |
 | Image | GPT Image (`gpt-image-2`, `gpt-image-2.6-flare`), Gemini (`gemini-3-pro-image`, `gemini-3.1-flash-image`), Seedream (`seedream-5-0-pro`, `seedream-5-0`, `seedream-4-5`), Grok (`grok-imagine-image-2.0`) |
-| Video | Seedance (`seedance-2.0`, `seedance-2.0-mini`, `seedance-2.5`), MiniMax H3 (`MiniMax-H3`) |
-| Audio | `eleven_multilingual_v2`, ElevenLabs voices, sound effects, music |
-| Text | `gpt-5.5`, Claude, Gemini, GLM, Grok models |
+| Video | Seedance 2.0/2.5, Wan 3.0, HappyWan, Kling 4.0/4.5 Preview, Grok Imagine Video, MiniMax H3, Magi-2, and legacy Veo/Sora routes |
+| Audio | `sonilo-video-to-music`, `eleven_multilingual_v2`, ElevenLabs voices, sound effects, music |
+| Text | `gpt-5.5`, Claude, Gemini, GLM, Grok, and Jev decisions |
 
-These are examples. `flatkey models` prints the models your key can call.
+These are examples. `flatkey models` shows the current catalog for your key. Availability can change between requests. ElevenLabs voice commands require access to `eleven_multilingual_v2`.
 
 `models`, `credits`, `status` and generation calls all use the Flatkey router. Login, temporary uploads and the public rates of `models --pricing` use the Flatkey console.
 
@@ -339,7 +385,7 @@ Use `--dry-run` for an offline preview. Local references appear as `<upload: pat
 ```bash
 flatkey video generate \
   --prompt "fashion campaign hero shot" \
-  --model seedance-2.0 \
+  --model seedance-2.5 \
   --dry-run \
   --json
 ```
@@ -389,6 +435,12 @@ cd flatkey-cli
 npm install
 npm test
 node bin/flatkey.js --version
+```
+
+With `FLATKEY_API_KEY` set, check the current account catalog after a model launch. This reads the model list once, previews every request offline and lists any gaps. It skips paid generation tests.
+
+```bash
+FLATKEY_CATALOG_CHECK=1 node --test test/live-flatkey.test.js
 ```
 
 ## Links
