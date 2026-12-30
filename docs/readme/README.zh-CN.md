@@ -92,7 +92,7 @@ flatkey image generate \
 | GPT Image | `/v1/images/edits` | `images[].image_url` |
 | Gemini（含 Nano Banana） | `/v1beta/models/{model}:generateContent` | `fileData` 部件包含 URL 和 MIME 类型 |
 | Seedream | `/v1/images/generations` | `image` 是 URL 数组。Seedream 5 支持 `--output-format png` 或 `jpeg`。 |
-| Grok Imagine | `/v1/images/edits` | 单图用 `image`，多图用 `images`。原生 xAI 接口最多接受 5 张，订阅通道最多接受 3 张。 |
+| Grok Imagine | `/v1/images/edits` | 单图用 `image`，多图用 `images`。3 张以内的参考图始终可用，第 4、5 张可能被拒绝。 |
 
 `grok-2-image-1212` 用于文生图，编辑参考图时请选择 Imagine 型号。需要指定质量时，可选 `grok-imagine-image-2.0` 并传入 `--quality low`、`medium` 或 `auto`。
 
@@ -123,7 +123,7 @@ CLI 会在提交前检查操作、素材类型、时长、画幅和分辨率。�
 | Wan 3.0 / HappyWan | 支持生成、编辑、参考素材和首尾帧。Wan 生成 2–30 秒，HappyWan 生成 2–45 秒，编辑会跟随源视频时长。HappyWan 可返回末帧。 |
 | Kling 4.0 | 支持 3–30 秒的 720p、1080p 文生视频，以及首帧和首尾帧生成。 |
 | Kling 4.5 Preview | `kling-4.5-preview` 支持 3–45 秒，分辨率为 480p 或 1080p（默认）。支持首帧和首尾帧。纯文本生成可选 `--prompt-mode director` 或 `precision`。 |
-| Grok Imagine Video | 支持最长 15 秒的文本、首帧或参考图生成。原版还支持视频编辑和 2–10 秒扩展。Grok 1.5 的尾帧能力取决于实际选择的上游线路。 |
+| Grok Imagine Video | 支持最长 15 秒的文本、首帧或参考图生成。原版还支持视频编辑和 2–10 秒扩展。Grok 1.5 可能会拒绝尾帧。 |
 | MiniMax H3 | `MiniMax-H3` 支持 4–15 秒，分辨率为 768P 或 2K。`minimax-h3-uncensored` 支持 2–15 秒，Max 和 GPU 型号可选 5、10 或 15 秒，1080P 仅支持 5 秒。 |
 | Magi-2 | 生成 4–30 秒、1080p 的视频，支持提示词增强、种子和音频控制。`--action edit` 需要参考视频，模型会自动识别参考模式。 |
 
@@ -131,7 +131,7 @@ CLI 会在提交前检查操作、素材类型、时长、画幅和分辨率。�
 
 `video generate`、`video copy` 和 `video download` 默认保存为 MP4 容器，视频编码统一为 H.264。原视频有音轨时统一为 AAC，没有音轨时保持静音。符合要求的 MP4 经校验后原样保存，编码符合要求的 MOV 只更换容器，只有不兼容的音视频流才会转码。更换容器、转码和复杂容器检查需要电脑上能找到 `ffmpeg` 和 `ffprobe`，也可以分别用 `FLATKEY_FFMPEG_PATH`、`FLATKEY_FFPROBE_PATH` 指定可执行文件路径。
 
-加 `--output-format original` 可原样保存上游 MP4 或 MOV；加 `--output-format mov` 可显式保存 MOV。这两个格式选项适用于生成、复刻和任务下载。使用 `-o` 时，文件后缀必须与目标格式一致。末帧仍单独保存为图片。
+加 `--output-format original` 可原样保存生成的 MP4 或 MOV；加 `--output-format mov` 可显式保存 MOV。这两个格式选项适用于生成、复刻和任务下载。使用 `-o` 时，文件后缀必须与目标格式一致。末帧仍单独保存为图片。
 
 ```bash
 flatkey video generate --model seedance-2.5 --prompt "缓慢推进镜头" -o clip.mp4
@@ -155,7 +155,7 @@ flatkey video generate \
   --dry-run --json
 ```
 
-部分线路会忽略 Seedance 固定镜头或末帧返回，也可能拒绝 Grok 音频开关、超过 7 张参考图或 Grok 1.5 尾帧。自动选模优先选择能满足这些要求的型号。用 `--dry-run --json` 查看 `warnings`。如果接受参数可能被忽略或请求被拒绝，可加 `--allow-route-dependent` 提交。
+有些设置并非每次请求都有效：Seedance 可能忽略固定镜头或末帧返回，Grok 可能拒绝音频开关、超过 7 张参考图或 Grok 1.5 尾帧。自动选模优先选择能满足这些要求的型号。用 `--dry-run --json` 查看 `warnings`。如果接受参数可能被忽略或请求被拒绝，可加 `--allow-route-dependent` 提交。
 
 安装了 `ffprobe` 时，CLI 会在上传前检查本地片段时长。Wan 3.0 单段 1–15 秒，输入合计不超过 15 秒，生成时输入和输出合计不超过 30 秒。HappyWan 单段 2–45 秒，输入合计不超过 45 秒。Seedance 2.0 编辑使用 2–15 秒源视频，默认输出时长按原片四舍五入到整秒，最短 4 秒，无法读取时长时默认 5 秒。
 
@@ -167,7 +167,7 @@ draft_task_id="task_..."
 flatkey video generate --model seedance-2.5 --draft-task-id "$draft_task_id" -o final.mp4
 ```
 
-模型和线路支持末帧时，可在生成后单独下载图片。
+模型支持末帧时，可在生成后单独下载图片。
 
 ```bash
 flatkey video generate --model happywan --prompt "纸船穿过池塘" --return-last-frame --no-wait --json

@@ -109,7 +109,7 @@ export function videoRouteIssues(options) {
 export function videoWarnings(options, issues) {
   const warnings = [];
   if (issues.length) {
-    warnings.push(`Support for ${issues.join(", ")} on ${options.model} depends on the upstream route. Some routes may reject or ignore these settings.`);
+    warnings.push(`${options.model} may not support ${issues.join(", ")} in every request. Such a setting may be ignored, or the request refused.`);
   }
   if (options.fps !== undefined && videoProfile(options.model)?.family.startsWith("seedance")) {
     warnings.push("Seedance uses 24 fps. The API does not accept a custom frame rate.");

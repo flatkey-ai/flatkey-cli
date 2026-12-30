@@ -63,14 +63,14 @@ Environment:
 
 Recovery:
 - Missing key: create one at https://console.flatkey.ai/keys, then run flatkey onboard --api-key <key> or set FLATKEY_API_KEY.
-- Image and video commands select a compatible model from the account catalog. Set --model to use a specific model. An offline --dry-run previews the route without submitting or uploading media.
+- Image and video commands select a compatible model from the account catalog. Set --model to use a specific model. An offline --dry-run previews the request without submitting or uploading media.
 - Blocked images and empty image results exit with an error. JSON errors retain the available code, HTTP status and requestId.
 - When a video error includes taskId, use video status and video download with that ID. Do not submit the same job again.
 - Video files default to MP4 with H.264 video and AAC if audio is present. Compatible files need no conversion.
 - On video generate, copy or download, use --output-format original to preserve the source or --output-format mov for QuickTime.
 - Use --first-frame and --last-frame for local boundary images. Use --image for reference images.
 - Request --return-last-frame when creating a supported video. Download that image with video download <task-id> --last-frame.
-- Preview route-dependent controls with --dry-run. Only use --allow-route-dependent when the chosen route can honor them.
+- Some settings don't work in every request. --dry-run lists them under warnings. Only add --allow-route-dependent when the setting may be ignored or the request refused.
 - For Seedance 2.5, a draft is a 480p sample. Rendering the completed draft starts a separate 1080p job. Supply only its model and --draft-task-id.
 - Use --no-wait with video generate or video copy to get a task ID as soon as the service accepts an asynchronous job.
 - Unknown voice: run flatkey audio voices --json, then retry with a listed voice_id.
@@ -415,19 +415,19 @@ Model-specific controls:
   --seed <integer>               Random seed
   --enhance-prompt <true|false>  Prompt enhancement for Wan, HappyWan or Magi-2
   --watermark <true|false>       Set a watermark when supported
-  --camera-fixed <true|false>    Request a locked camera on compatible Seedance routes
+  --camera-fixed <true|false>    Request a locked camera. Seedance may ignore it
   --fps <fps>                    Seedance uses 24 fps
-  --return-last-frame            Request a last frame on compatible Seedance routes or HappyWan
+  --return-last-frame            Request a last frame from HappyWan or Seedance. Seedance may ignore it
   --draft                        Create a 480p Seedance 2.5 sample
   --draft-task-id <id>           Render a completed sample at 1080p using the same model
-  --allow-route-dependent        Submit even if a route may ignore or reject a requested setting
+  --allow-route-dependent        Submit even if a requested setting may be ignored or refused
 
 Video conversion uses ffmpeg and ffprobe. Use --output-format original to keep
 the source file. Match the filename extension to the requested format.
 
-Some Seedance routes ignore camera lock or frame retrieval. Some Grok routes
-require a prompt and up to seven reference images, and lack audio controls
-or closing frames. Use --dry-run to check these settings before submission.
+Seedance may ignore a camera lock or a last frame. Grok may refuse a request
+without a prompt, with more than seven reference images, with audio controls
+or with a closing frame. Use --dry-run to check these settings before submission.
 
 Examples:
   flatkey models --type video --capabilities

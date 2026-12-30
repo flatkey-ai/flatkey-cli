@@ -64,7 +64,8 @@ test("each advertised duration and resolution agrees with the video request plan
 test("previews distinguish route-dependent controls and fixed frame rates", async () => {
   const grok = await preview("--model", "grok-imagine-video-1.5", "--prompt", prompt,
     "--first-frame", "start.png", "--last-frame-url", image);
-  assert.match(grok.warnings[0], /--last-frame-url.*upstream/);
+  assert.match(grok.warnings[0], /may not support --last-frame-url in every request/);
+  assert.doesNotMatch(grok.warnings[0], /upstream|route/i);
   const sample = await preview("--model", model, "--prompt", prompt, "--camera-fixed", "--return-last-frame", "--fps", "24");
   assert.match(sample.warnings[0], /--camera-fixed.*--return-last-frame/);
   assert.match(sample.warnings[1], /24 fps/);

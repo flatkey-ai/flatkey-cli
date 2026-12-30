@@ -1810,7 +1810,7 @@ function formatModels(models, pricingGroup) {
         "  Inputs: " + features.inputs.join(", "),
         ...(features.httpsOnly ? ["  Remote media requires HTTPS."] : []),
         ...(features.options.length ? ["  Options: " + features.options.join(" ")] : []),
-        ...(features.routeDependent ? ["  Route-dependent: " + features.routeDependent.join(" ")] : []),
+        ...(features.routeDependent ? ["  May be ignored or refused: " + features.routeDependent.join(" ")] : []),
       ].join("\n");
     }).join("\n");
   }

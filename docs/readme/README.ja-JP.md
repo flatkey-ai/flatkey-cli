@@ -92,7 +92,7 @@ flatkey image generate \
 | GPT Image | `/v1/images/edits` | `images[].image_url` |
 | Gemini（Nano Banana を含む） | `/v1beta/models/{model}:generateContent` | URL と MIME タイプを含む `fileData` パート |
 | Seedream | `/v1/images/generations` | URL の配列 `image`。Seedream 5 の出力には `--output-format png` または `jpeg` を指定可能 |
-| Grok Imagine | `/v1/images/edits` | 1 枚なら `image`、複数枚なら `images`。xAI のネイティブ API は 5 枚まで、サブスクリプション経由は 3 枚まで |
+| Grok Imagine | `/v1/images/edits` | 1 枚なら `image`、複数枚なら `images`。3 枚までは常に利用可能。4 枚目と 5 枚目は拒否される場合があります |
 
 `grok-2-image-1212` はテキストから画像を生成します。参照画像の編集には Imagine モデルを選んでください。`grok-imagine-image-2.0` では `--quality` に `low`、`medium`、`auto` を指定できます。
 
@@ -123,15 +123,15 @@ CLI は送信前にアクション、素材、長さ、アスペクト比、解�
 | Wan 3.0 / HappyWan | 生成、編集、参照素材、先頭・最終フレームに対応。Wan は 2～30 秒、HappyWan は 2～45 秒を生成し、編集は元動画の長さに従います。HappyWan は最終フレームを取得可能。 |
 | Kling 4.0 | 3～30 秒の動画を 720p または 1080p で、プロンプト、先頭フレーム、先頭・最終フレームから生成。 |
 | Kling 4.5 Preview | `kling-4.5-preview` は 3～45 秒、480p または 1080p（既定）に対応します。先頭・最終フレームも使用できます。テキストのみの場合は `--prompt-mode director` または `precision` を指定できます。 |
-| Grok Imagine Video | 最大 15 秒をテキスト、先頭フレーム、参照画像から生成。元のモデルは動画編集と 2～10 秒の延長にも対応。Grok 1.5 の最終フレーム対応は選択された上流ルートに依存。 |
-| MiniMax H3 | バリアントごとの制約を検証。公式 `MiniMax-H3` は 4～15 秒、768P または 2K に対応。uncensored ルートは 2～15 秒、または固定 5/10/15 秒の組み合わせを使用。 |
+| Grok Imagine Video | 最大 15 秒をテキスト、先頭フレーム、参照画像から生成。元のモデルは動画編集と 2～10 秒の延長にも対応。Grok 1.5 では最終フレームが拒否される場合があります。 |
+| MiniMax H3 | バリアントごとの制約を検証。`MiniMax-H3` は 4～15 秒、768P または 2K に対応。`uncensored` の各モデルは 2～15 秒、または 5・10・15 秒のいずれかに対応。 |
 | Magi-2 | 4～30 秒、1080p の生成、プロンプト拡張、シード、音声設定に対応。`--action edit` には参照動画が必要です。参照モードは自動で決まります。 |
 
 ローカル画像は `--image` または複数の `--file` で指定できます。ローカル画像と MP4/MOV は送信前にアップロードされ、参照素材の順序は保持されます。リモート動画には `--video-url`、リモート音声には `--audio-url` を使います。音声参照は現在 URL のみです。`--first-frame` と `--last-frame` は境界フレームを指定します。一部のモデルでは境界フレームと通常の参照素材を同時に指定できません。
 
 `video generate`、`video copy`、`video download` は、既定で H.264 動画を MP4 コンテナに保存します。音声がある場合は AAC に統一し、音声がない動画は無音のままです。要件を満たす MP4 は検証後にそのまま保存します。要件を満たす MOV は MP4 へリマックスし、互換性のないストリームだけをトランスコードします。リマックス、トランスコード、複雑なコンテナの検査には `ffmpeg` と `ffprobe` が必要です。`FLATKEY_FFMPEG_PATH` と `FLATKEY_FFPROBE_PATH` で実行ファイルのパスを指定できます。
 
-上流の MP4 または MOV を変更せず保存するには `--output-format original`、MOV を明示的に保存するには `--output-format mov` を使います。これらは生成、コピー、タスクのダウンロードに利用できます。`-o` を指定する場合、拡張子は出力形式と一致する必要があります。最終フレームは引き続き別の画像ファイルとして保存されます。
+生成された MP4 または MOV を変更せず保存するには `--output-format original`、MOV を明示的に保存するには `--output-format mov` を使います。これらは生成、コピー、タスクのダウンロードに利用できます。`-o` を指定する場合、拡張子は出力形式と一致する必要があります。最終フレームは引き続き別の画像ファイルとして保存されます。
 
 ```bash
 flatkey video generate --model seedance-2.5 --prompt "Slow dolly in" -o clip.mp4
@@ -155,7 +155,7 @@ flatkey video generate \
   --dry-run --json
 ```
 
-一部の経路では Seedance のカメラ固定や最終フレームの取得が無視される場合があります。Grok の音声設定、8 枚以上の参照画像、Grok 1.5 の終了フレームも経路によって対応が異なります。自動選択ではこれらの制約がないモデルを優先します。`--dry-run --json` の `warnings` を確認し、設定が無視されるかリクエストが拒否される可能性を許容する場合は `--allow-route-dependent` を追加してください。
+リクエストによっては使えない設定があります。Seedance ではカメラ固定や最終フレームの取得が無視される場合があり、Grok では音声設定、8 枚以上の参照画像、Grok 1.5 の終了フレームが拒否される場合があります。自動選択ではこれらの制約がないモデルを優先します。`--dry-run --json` の `warnings` を確認し、設定が無視されるかリクエストが拒否される可能性を許容する場合は `--allow-route-dependent` を追加してください。
 
 `ffprobe` がある場合はアップロード前にローカル動画の長さを確認します。Wan 3.0 は各 1～15 秒、入力合計 15 秒以内、生成時の入出力合計 30 秒以内です。HappyWan は各 2～45 秒、入力合計 45 秒以内です。Seedance 2.0 の編集では 2～15 秒の素材を使い、既定の出力時間は元動画の秒数を四捨五入して最短 4 秒に調整します。長さが不明な場合は 5 秒です。
 
@@ -167,7 +167,7 @@ draft_task_id="task_..."
 flatkey video generate --model seedance-2.5 --draft-task-id "$draft_task_id" -o final.mp4
 ```
 
-モデルとルートが対応している場合は、生成後に最終フレームを画像として保存できます。
+モデルが対応している場合は、生成後に最終フレームを画像として保存できます。
 
 ```bash
 flatkey video generate --model happywan --prompt "A paper boat crosses a pond" --return-last-frame --no-wait --json

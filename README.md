@@ -162,7 +162,7 @@ Pass a local reference with `--file` or a remote reference with `--image-url`. W
 | GPT Image | `/v1/images/edits` | `images[].image_url` |
 | Gemini image (including Nano Banana) | `/v1beta/models/{model}:generateContent` | `fileData` parts with the URL and MIME type. |
 | Seedream | `/v1/images/generations` | An `image` array of URLs. With `-o` or `--out`, the default response includes the image bytes. Seedream 5 supports native PNG and JPEG. Use `--watermark true` for a visible mark. |
-| Grok Imagine | `/v1/images/edits` | One `image` object or an `images` array. Native xAI accepts up to five references. The subscription channel accepts three. |
+| Grok Imagine | `/v1/images/edits` | One `image` object or an `images` array. Up to three references work in every request. A fourth or fifth may be refused. |
 
 `grok-2-image-1212` generates images from text. For Grok edits, choose an Imagine model. To set `--quality`, use `grok-imagine-image-2.0` with `low`, `medium`, or `auto`.
 
@@ -220,15 +220,15 @@ The CLI validates each model's actions, media roles, duration, aspect ratio, res
 | Wan 3.0 / HappyWan | Generate or edit with references or boundary frames. Wan generates 2–30s clips and HappyWan 2–45s clips. An edit follows the source duration. HappyWan supports last-frame retrieval. |
 | Kling 4.0 | Generate 3–30s clips at 720p or 1080p from a prompt, optional first frame, and optional last frame. |
 | Kling 4.5 Preview | `kling-4.5-preview` generates 3–45s clips at 480p or 1080p (default). Supply opening and optional closing frames, or use `--prompt-mode director` or `precision` for text-only generation. |
-| Grok Imagine Video | Generate clips up to 15s from text, a first frame, or reference images. The original model also supports video edit and 2–10s extensions. Grok 1.5 last-frame support depends on the selected upstream route. |
-| MiniMax H3 | Generate with per-variant validation. Official `MiniMax-H3` accepts 4–15s at 768P or 2K. Uncensored routes have their own 2–15s or fixed 5/10/15s matrices. |
+| Grok Imagine Video | Generate clips up to 15s from text, a first frame, or reference images. The original model also supports video edit and 2–10s extensions. Grok 1.5 may refuse a last frame. |
+| MiniMax H3 | Generate with per-variant validation. `MiniMax-H3` accepts 4–15s at 768P or 2K. The `uncensored` variants have their own limits: 2–15s, or exactly 5, 10 or 15s. |
 | Magi-2 | Generate 4–30s clips at 1080p with prompt enhancement, seed and audio controls. For `--action edit`, supply a reference video. Magi-2 uses automatic reference mode. |
 
 Use `--image` or repeatable `--file` for local images. Local image and MP4/MOV files are uploaded before submission, and reference order is preserved. Use `--video-url` for a remote video and `--audio-url` for remote audio. Audio references currently accept URLs only. `--first-frame` and `--last-frame` designate boundary images and cannot be mixed with ordinary references on models that keep those input modes separate.
 
 `video generate`, `video copy`, and `video download` save MP4 with H.264 video by default. Existing audio is AAC; a silent result stays silent. A compliant MP4 is verified and saved without rewriting it. A compliant MOV is remuxed to MP4, and only incompatible streams are transcoded. Remuxing, transcoding, and complex container checks require `ffmpeg` and `ffprobe` on `PATH`; set `FLATKEY_FFMPEG_PATH` and `FLATKEY_FFPROBE_PATH` to use explicit executable paths.
 
-Use `--output-format original` to keep an upstream MP4 or MOV unchanged. Use `--output-format mov` for an explicit MOV result. These format controls apply to generation, copy, and task downloads. When `-o` is supplied, its extension must match the requested format. A last frame remains a separate image file.
+Use `--output-format original` to keep the generated MP4 or MOV unchanged. Use `--output-format mov` for an explicit MOV result. These format controls apply to generation, copy, and task downloads. When `-o` is supplied, its extension must match the requested format. A last frame remains a separate image file.
 
 ```bash
 flatkey video generate --model seedance-2.5 --prompt "Slow dolly in" -o clip.mp4
@@ -252,7 +252,7 @@ flatkey video generate \
   --dry-run --json
 ```
 
-Some routes may ignore Seedance camera lock or last-frame retrieval, or reject Grok audio settings, more than seven reference images, or a Grok 1.5 closing frame. Automatic selection prefers a model without these limitations. Check `--dry-run --json` for `warnings`. To submit a flagged combination, add `--allow-route-dependent` only if you accept that the route may ignore or reject it.
+Some settings don't work in every request. Seedance may ignore the camera lock or the last frame. Grok may refuse audio settings, more than seven reference images, or a closing frame with Grok 1.5. Automatic selection prefers a model without these limits. Check `--dry-run --json` for `warnings`. To send a flagged combination anyway, add `--allow-route-dependent`. The setting may then be ignored, or the request refused.
 
 When `ffprobe` is available, the CLI checks local clip lengths before uploading. Wan 3.0 accepts 1–15s per clip, up to 15s of input and 30s of combined input and output. HappyWan accepts 2–45s per clip, up to 45s of input. A Seedance 2.0 edit takes a 2–15s source. Its default output length follows the source rounded to whole seconds, with a 4s minimum and a 5s fallback when the length is unknown.
 
@@ -264,7 +264,7 @@ draft_task_id="task_..."
 flatkey video generate --model seedance-2.5 --draft-task-id "$draft_task_id" -o final.mp4
 ```
 
-Request and download a final frame when the selected model and route support it.
+Request and download a final frame when the selected model supports it.
 
 ```bash
 flatkey video generate --model happywan --prompt "A paper boat crosses a pond" --return-last-frame --no-wait --json
@@ -285,7 +285,7 @@ flatkey video copy \
   -o result.mp4
 ```
 
-`video copy` preserves the source duration by default and rounds it to the nearest whole second for the generation request. The source and requested duration must be between 5 and 15 seconds. Depth processing uses a platform runtime downloaded by the CLI. Runtime distribution is configured through `FLATKEY_VIDEO_RUNTIME_BASE_URL` until the Flatkey runtime release channel is published. The generated depth video is uploaded as the primary motion reference. If the selected upstream model cannot fetch video references, the CLI falls back to three depth keyframes and reports `depth-keyframes-fallback` in JSON output.
+`video copy` preserves the source duration by default and rounds it to the nearest whole second for the generation request. The source and requested duration must be between 5 and 15 seconds. Depth processing uses a platform runtime downloaded by the CLI. Runtime distribution is configured through `FLATKEY_VIDEO_RUNTIME_BASE_URL` until the Flatkey runtime release channel is published. The generated depth video is uploaded as the primary motion reference. If the selected model cannot fetch video references, the CLI falls back to three depth keyframes and reports `depth-keyframes-fallback` in JSON output.
 
 ### Resume a video task
 
@@ -391,7 +391,7 @@ flatkey help --ai
 | Type | Models |
 | --- | --- |
 | Image | GPT Image (`gpt-image-2`, `gpt-image-2.6-flare`), Gemini (`gemini-3-pro-image`, `gemini-3.1-flash-image`), Seedream (`seedream-5-0-pro`, `seedream-5-0`, `seedream-4-5`), Grok (`grok-imagine-image-2.0`) |
-| Video | Seedance 2.0/2.5, Wan 3.0, HappyWan, Kling 4.0/4.5 Preview, Grok Imagine Video, MiniMax H3, Magi-2, and legacy Veo/Sora routes |
+| Video | Seedance 2.0/2.5, Wan 3.0, HappyWan, Kling 4.0/4.5 Preview, Grok Imagine Video, MiniMax H3, Magi-2, and legacy Veo/Sora models |
 | Audio | `sonilo-video-to-music`, `eleven_multilingual_v2`, ElevenLabs voices, sound effects, music |
 | Text | `gpt-5.5`, Claude, Gemini, GLM, Grok, and Jev decisions |
 
