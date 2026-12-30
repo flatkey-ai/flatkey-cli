@@ -6,6 +6,8 @@
 
 给媒体团队和 AI Agent 用的 Flatkey 命令行工具。一个 CLI 调用图片、视频、语音、音效、音乐和文本生成，共用同一套 Flatkey credits。
 
+[Flatkey](https://flatkey.ai/?utm_source=github&utm_medium=readme_zh&utm_campaign=flatkey_cli) 是 AI 基础设施平台，一个 API 密钥即可使用各类 AI 模型和工具：图像（Nano Banana 3、GPT Image 2.6）、视频（Seedance 2.5、Kling 4.0、Wan 3.0）和文本（Gemini、DeepSeek、Qwen、Kimi、GLM）。
+
 语言：[English](../../README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md)
 
 官网：[flatkey.ai](https://flatkey.ai/?utm_source=github&utm_medium=readme_zh&utm_campaign=flatkey_cli)
