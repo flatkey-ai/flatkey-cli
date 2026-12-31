@@ -6,6 +6,8 @@
 
 Flatkey CLI は、メディアチームと AI Agent 向けの生成 CLI です。画像、動画、音声、効果音、音楽、テキスト生成を 1 つの Flatkey credit 残高で扱えます。
 
+[Flatkey](https://flatkey.ai/?utm_source=github&utm_medium=readme_ja&utm_campaign=flatkey_cli) は、1 つの API キーで AI モデルとツールを使える AI インフラプラットフォームです。画像（Nano Banana 3、GPT Image 2.6）、動画（Seedance 2.5、Kling 4.0、Wan 3.0）、テキスト（Gemini、DeepSeek、Qwen、Kimi、GLM）に対応しています。
+
 Languages: [English](../../README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md)
 
 Website: [flatkey.ai](https://flatkey.ai/?utm_source=github&utm_medium=readme_ja&utm_campaign=flatkey_cli)
